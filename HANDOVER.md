@@ -1,6 +1,6 @@
 # 来时路（Laishilu）交接文档
 
-> 更新：2026-12-18 01:12 · 版本 v0.1.0 · 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`
+> 更新：2026-12-18 01:25 · 版本 v0.1.0 · 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`
 > 面向：接手维护/继续开发的人（或下一次 AI 会话）。先读这一份，再按需看 `README.md`（用户向说明）与 `CHANGELOG.md`（变更记录）。
 
 ---
@@ -11,8 +11,8 @@
 
 | 项目 | 状态 |
 |---|---|
-| 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 01:11:50，结果见 `acceptance_report.md`） |
-| 打包产物 | `dist/来时路.exe` 15,742,566 字节（15.0MB，SHA256 `fcbf66d8…`）；`release/来时路-v0.1.0-win64.zip` 15,570,683 字节（14.8MB）+ `SHA256SUMS.txt` |
+| 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 01:22:56，结果见 `acceptance_report.md`） |
+| 打包产物 | `dist/来时路.exe` 15,738,556 字节（15.0MB，SHA256 `3ddee28b…`）；`release/来时路-v0.1.0-win64.zip` 15,566,443 字节（14.8MB）+ `SHA256SUMS.txt` |
 | 部署 | 已复制到 `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe`（与 dist 哈希一致）并正在运行（onefile 引导进程 + 主进程共 2 个） |
 | 桌面快捷方式 | `%USERPROFILE%\OneDrive\Desktop\来时路.lnk`（桌面被 OneDrive 重定向） |
 | Git | 本地 `main` 已提交全部功能与文档，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633`，落后于 HEAD（其后还有 4 个功能提交 + 若干文档提交） |
@@ -103,11 +103,11 @@
 
 - **渲染**：已**放弃** 2x 超采样位图 + `StretchBlt`/`HALFTONE` 缩回（效果糊、锯齿），改为 1x 物理像素直接绘制：圆角卡片、徽标、圆点、进度条、勾选标记走 `gdiplus.py` 矢量路径（抗锯齿 + HighQuality PixelOffset）；文本走 GDI `CreateFontW` + `CLEARTYPE_QUALITY`。验收 FR-15 静态断言源码**不含** `HALFTONE`/`StretchBlt`，**必须含** `gdiplus`/`CLEARTYPE_QUALITY`/`ensure_fonts`。
 - **字体**：`Laishilu Sans` 由用户提供的 `SourceHanSansSC-Regular-2.otf`（Regular）与系统 `C:\Windows\Fonts\NotoSansSC-VF.ttf` 经 fontTools `instantiateVariableFont`（wght 500/700）生成，统一改名后子集化（GB2312 6763 字 + ASCII + 拉丁 + 标点符号，约 8000 字，7.8MB），OFL 1.1。私有加载不装系统；生僻字由 Windows 自动回退。`build.py` 通过 `--add-data laishilu/fonts;laishilu/fonts` 打进 exe（exe 因此从 9.8MB 增至 15.0MB）。
-- **布局**：逻辑坐标（96dpi DIP）→ 物理像素乘 `_k = dpi_scale`；**字体另乘字号档位系数 `_fs`**（`FONT_SIZE_SCALE = {small: 1.12, medium: 1.24, large: 1.36}`，默认 `medium`，存 `config.json` 的 `ui_font_size`；`_font()` 里 `dev = round(px * _fs * _k)`，`_tw()` 随之自适应）；`compute_layout(w,h)`：内容区限宽 1440 居中；顶部渐变区 `SHEET_TOP=54`、底部 `FOOTER_H=52`，白面板 `sheet=(x0-14, sheet_top, content_w+28, sheet_h)` 包住 KPI（`KPI_H=92`）与卡片区（限高 `MAX_GRID_H=640`）并垂直居中；`content_w >= 980` 宽屏两行（上 apps|games，下 categories|hourly|recent），窄屏三行（recent 通栏）；最小 860×700，默认 1120×760；`WS_OVERLAPPEDWINDOW` 可拖拽/最大化。
-- **视觉主题（2026-12-18 改版）**：背景 `_backdrop()` = 蓝→紫斜向线性渐变 + 3 团 `fill_radial_glow` 柔光；白面板 `_sheet()` 带多层低透明投影；卡片 `_card()` = 投影 + 白底 + 细边框；顶部在渐变上用白字 / 玻璃胶囊（`C_GLASS` RGBA 半透明，GDI+ alpha 混合正常）；排行榜 `_rank_badge()` 第 1 名琥珀橙渐变、2/3 名蓝紫渐变、其余淡蓝；进度条 / 柱状图 `_grad()` 线性渐变（第 1 名与当前小时橙色）；设置页同样渐变 + 悬浮白面板 + `C_TINT` 淡蓝灰卡片；`gdiplus.py` 新增 `fill_round_rect_grad` / `fill_radial_glow`（非 Windows 有占位）。
+- **布局**：逻辑坐标（96dpi DIP）→ 物理像素乘 `_k = dpi_scale`；**字体另乘字号档位系数 `_fs`**（`FONT_SIZE_SCALE = {small: 1.12, medium: 1.24, large: 1.36}`，默认 `medium`，存 `config.json` 的 `ui_font_size`；`_font()` 里 `dev = round(px * _fs * _k)`，`_tw()` 随之自适应）；`compute_layout(w,h)`：内容区限宽 1440 居中；顶部区域 `HEADER_H=54`、底部 `FOOTER_H=52`，KPI（`KPI_H=92`）与卡片区（限高 `MAX_GRID_H=640`）作为一块在 `HEADER_H` 与 `h-FOOTER_H` 之间垂直居中（`CONTENT_PAD_TOP=12`、`CONTENT_PAD_BOTTOM=10`）；`content_w >= 980` 宽屏两行（上 apps|games，下 categories|hourly|recent），窄屏三行（recent 通栏）；最小 860×700，默认 1120×760；`WS_OVERLAPPEDWINDOW` 可拖拽/最大化。
+- **视觉主题（2026-12-18 最终版：浅灰底 + 白色卡片）**：背景 `_backdrop()` = 浅灰纯色 `C_BG/#F5F6F8`（**不使用渐变背景 / 柔光 / 玻璃 / 大白色面板**）；卡片 `_card()` = 白底 + 细边框 `C_BORDER` + 1px 轻投影（radius 14）；顶部在浅灰底上：深色品牌 `C_TEXT`、灰色副标题、状态胶囊（运行中绿底绿字 / 暂停琥珀底棕字）、浅灰分段控件（选中白底 + 细边框 + 深色加粗）；KPI 数值颜色按项区分（活跃时长 `C_ACCENT` 蓝、空闲未计入 `C_SUB`）；排行榜 `_rank_badge()` 第 1 名琥珀橙渐变、2/3 名蓝渐变、其余淡蓝；进度条 / 柱状图 `_grad()` 线性渐变（第 1 名与当前小时橙色）；底部自身胶囊与按钮为白底细边框药丸（hover 蓝底蓝字）；设置页同样浅灰底 + 白色卡片 `_setting_card()`（直接复用 `_card`）+ 白色药丸按钮，勾选框选中为纯 `C_ACCENT`；`gdiplus.py` 保留 `fill_round_rect_grad`（`GdipCreateLineBrush`），已删除 `fill_radial_glow` 与路径渐变绑定。
 - **主界面**：顶部品牌 + 状态胶囊 + 今日/本周/本月/今年；4 KPI（活跃时长/使用过的软件/游戏时长/空闲未计入）；软件使用排行 Top6（不含游戏，行高 30）；**独立游戏排行榜** Top6（前台时长 + 平台标签）；分类占比（行高 24）；最近记录 6 条（行高 28，进行中标注）；0–23 时柱状图；左下角自身时长胶囊；底部「数据目录 / 设置」（年度报告只在托盘右键菜单）；5s 自动刷新（`_paint_sig()` 含 `_font_size`，签名不变则不重绘，设置页不参与定时刷新）。
 - **防闪烁**：`_on_paint` 先画到缓存的离屏位图（`_backbuffer()`：`CreateCompatibleDC` + `CreateCompatibleBitmap`，按客户区物理尺寸缓存），整帧完成后一次 `BitBlt` 上屏；`_cleanup` 先 `_free_backbuffer()` 再 `_clear_fonts()`；`WM_DPICHANGED` 按系统建议矩形 `MoveWindow`。`_paint_count` 供验收断言「数据未变不重绘」。
-- **设置页**（同窗口，`view=settings`，右上角「← 返回主页面」action `back`）：开机自启开关 + 动态提示；数据位置 + 打开文件夹；存档位置 + 打开/更改（`SHBrowseForFolderW`）；重置数据（确认框写明新存档完整路径 → 归档为只读 `usage_reset_<YYYYMMDD-HHMMSS>.db`，重名加 `_2`，清空当前库保留设置类 meta）；**字体大小**（小/中/大分段，action `font:<key>`，`_set_font_size()` 清字体缓存 + 存 `config.json` + 重绘，`settings_texts["font_size"]` 供测试）。设置页内容总高 `SETTINGS_SHEET_H = 630` 逻辑像素，白色面板在可用高度内垂直居中悬浮，最小客户区 860×700 可完整显示。
+- **设置页**（同窗口，`view=settings`，右上角「← 返回主页面」action `back`）：开机自启开关 + 动态提示；数据位置 + 打开文件夹；存档位置 + 打开/更改（`SHBrowseForFolderW`）；重置数据（确认框写明新存档完整路径 → 归档为只读 `usage_reset_<YYYYMMDD-HHMMSS>.db`，重名加 `_2`，清空当前库保留设置类 meta）；**字体大小**（小/中/大分段，action `font:<key>`，`_set_font_size()` 清字体缓存 + 存 `config.json` + 重绘，`settings_texts["font_size"]` 供测试）。设置页内容总高 `SETTINGS_CONTENT_H = 630` 逻辑像素，卡片块在顶部区域与底边之间垂直居中，最小客户区 860×700 可完整显示。
 - 自绘按钮命中区在 `win._hit_buttons`（action：`settings/back/autostart/open_data/change_archive/reset/report/dir`），tab 区在 `win._tab_rects`，测试用 `click_dashboard_action()` 在窗口线程内点击；`settings_texts` 暴露设置页当前文本供断言。
 - **GDI+ 与 GDI 混用**：每个图元单独 `CreateFromHDC → ... → DeleteGraphics`，不要长期持有 `Graphics` 跨 GDI 文本调用。
 
@@ -280,3 +280,22 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - 截图核对：默认「中」1.24 与「大」1.36 在 1120×760、860×700 下主界面与设置页均无裁剪/重叠；`assets/dashboard.png`、`assets/settings.png` 已更新为新版截图（中档）。
 - 打包部署：exe 15,742,566 字节 SHA256 `fcbf66d8…`，zip 15,570,683 字节 `5b0a5dd7…`；旧实例强制结束后部署重启。
 - 注意：`CAT_RGB` 图例色仍来自年度报告的 `CAT_COLORS`（语义色，未改）；排行榜行 `color_of` 参数现仅保留签名未使用（条色统一按名次渐变）。
+
+
+---
+
+## 17. 2026-12-18 视觉回归：去掉渐变背景，改为浅灰底 + 白色卡片（参考新截图）
+
+**需求**：用户重新给了一张参考截图（浅灰底、白色圆角卡片、细边框、深色粗标题、蓝/橙点缀），明确不要蓝紫渐变背景（「不想要那个渐变色底部」），按新参考重做一版视觉。
+**实现**：
+- `dashboard_ui.py` 配色：删除 `C_BG_FROM/C_BG_TO/C_GLOW_1..3/C_GLASS*/C_WHITE*/C_SHEET/C_TINT/C_SHADOW`，新增 `C_BG=(245,246,248)`、`C_BORDER=(230,234,240)`、`C_GREEN_SOFT/C_GREEN_BORDER`、`C_AMBER_BORDER`、`C_SEG_BG=(234,237,243)`、`C_SEG_BORDER=(214,219,228)`；`C_ACCENT=(37,99,235)`、`C_ACCENT_DARK=(29,78,216)`、`C_ACCENT_SOFT=(238,243,255)`、`C_HOVER_ROW=(246,248,252)`、渐变端点 `C_GRAD_BLUE_*` / `C_GRAD_AMBER_*` 同步微调。
+- `_backdrop()` 改为 `_fill(dc,0,0,w,h,0,C_BG)` 纯浅灰底；删除 `_glow()`、`_sheet()`（及 `_draw` / `_draw_settings` 里的调用）；`_card()` 简化为 1px 向下轻投影 `(15,23,42,10)` + 白底 + `C_BORDER`，radius 14；`_setting_card()` 直接调 `_card()`；`_button()` 去掉 `kind="glass"` 分支，普通按钮白底细边框、hover 蓝底蓝字（`C_ACCENT_SOFT` + 蓝字）。
+- 顶部 `_draw_header`：深色 `C_TEXT` 品牌 + `C_FAINT` 副标题；状态胶囊运行中绿底绿字（`C_GREEN_SOFT`/`C_GREEN_BORDER`）、暂停琥珀底棕字（`C_AMBER_SOFT`/`C_AMBER_BORDER`）；时间段切换为浅灰分段控件 `C_SEG_BG`，选中项白底 + `C_SEG_BORDER` + 深色加粗，未选中 `C_SUB`。
+- KPI 数值按项着色：活跃时长 `C_ACCENT`、软件/游戏 `C_TEXT`、空闲未计入 `C_SUB`。
+- 底部 `_draw_footer`：自身胶囊白底细边框 + 蓝色圆点 + `C_SUB` 文字；「数据目录 / 设置」白底药丸按钮，hover 蓝底蓝字。
+- 设置页 `_draw_settings`：浅灰底 + 白色卡片（无大面板、无浮层），返回按钮为普通白底药丸，勾选框选中为纯 `C_ACCENT`，字体分段控件选中白底深色字。
+- 布局常量改名去「SHEET」：`HEADER_H=54`、`CONTENT_PAD_TOP=12`、`CONTENT_PAD_BOTTOM=10`、`SETTINGS_CONTENT_H=630.0`；`compute_layout` 去掉 `sheet` 矩形（保留 `block_top`/`kpi_top`），居中逻辑不变，几何尺寸与原版一致。
+- `gdiplus.py` 删除 `fill_radial_glow()` 与 `GdipCreatePathGradientFromPath / GdipSetPathGradientCenterColor / GdipSetPathGradientSurroundColorsWithCount / GdipGetPointCount / GdipAddPathEllipse` 绑定及非 Windows 占位；保留 `fill_round_rect_grad()`（`GdipCreateLineBrush`）。
+- 验收 FR-15 静态断言更新：含 `fill_round_rect_grad`/`_backdrop`/`C_BG = `，**不含** `fill_radial_glow`/`C_GLASS`/`C_BG_FROM`/`_sheet(`；`gdiplus.py` 含 `GdipCreateLineBrush`、不含 `GdipCreatePathGradientFromPath`。**16/16 PASS**。
+- 截图核对：真实数据副本下默认 1120×760 与最小 860×700 的主界面、设置页均无裁剪/重叠；`assets/dashboard.png`、`assets/settings.png` 已更新。
+- 打包部署：exe 15,738,556 字节 SHA256 `3ddee28b…`，zip 15,566,443 字节 `14e9e04d…`；旧实例强制结束后部署重启。
