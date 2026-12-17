@@ -1,21 +1,28 @@
-"""dashboard_ui：软件内主界面（纯 ctypes Win32 + GDI 自绘，无第三方库）。
+"""dashboard_ui：软件内主界面（纯 ctypes Win32 + GDI/GDI+ 自绘，无第三方库）。
 
 打开方式（都走 LaishiluApp.open_dashboard）：
   - 手动启动 exe：启动后直接把主界面带到前台
   - 已在运行时再次双击 exe：不启第二个实例，把已有主界面带到前台
   - 托盘图标左键单击 / 右键菜单「打开主界面」
 
-界面内容（每 5 秒自动刷新，数据来自本机 usage.db）：
+主界面内容（每 5 秒自动刷新，数据来自本机 usage.db）：
   - 顶部：品牌 + 状态（正在记录 / 已暂停）+ 时间范围切换（今日 / 本周 / 本月 / 今年）
   - 4 个指标卡：活跃时长 / 使用过的软件 / 游戏时长 / 空闲未计入
   - 软件使用排行（不含游戏）与独立的游戏排行榜
   - 时间花在哪（分类占比堆叠条 + 图例）
   - 最近记录（所选区间内最新的会话）
   - 活跃时段分布（0–23 时柱状图）
-  - 底部：角落的「来时路自身」时长胶囊 + 统计区间 + 打开年度报告 / 数据目录 / 设置…
+  - 底部：角落的「来时路自身」时长胶囊 + 统计区间 + 打开年度报告 / 数据目录 / 设置
 
-窗口可自由拖拽大小 / 最大化：布局按客户区逻辑尺寸自适应（宽屏两行卡片、窄屏堆叠），
-并按显示器 DPI 缩放；绘制采用 2x 超采样 + HALFTONE 缩回，圆角、圆点、文字都做抗锯齿。
+设置页（同一个窗口内，右上角「← 返回主页面」）：
+  - 开机自动启动开关 + 动态提示
+  - 数据位置（显示当前数据目录，可点击打开文件夹）
+  - 存档位置（显示当前存档目录，可打开 / 更改到任意文件夹）
+  - 重置数据（先提示新存档的完整路径，确认后归档为只读新存档并从空白重新记录）
+
+渲染：窗口可自由拖拽大小 / 最大化，布局按客户区逻辑尺寸自适应、按显示器 DPI 缩放。
+所有圆角卡片、徽标、圆点、进度条、勾选标记都用 GDI+ 矢量抗锯齿路径直接绘制（任意尺寸重绘都清晰），
+文本用 GDI ClearType + 内置思源黑体（Laishilu Sans，SIL OFL 1.1）渲染。
 「来时路」自身不计入任何统计 / 排行榜，只在左下角单独展示自身记录时长。
 
 数据层函数（range_bounds / fmt_short / build_dashboard_data / compute_layout）与窗口解耦，便于验收测试。
@@ -25,12 +32,20 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import logging
+import os
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
+from . import gdiplus as _gp
 from . import report as _report
+from . import settings_ui as _sui
 from .config import CATEGORIES
+from .fonts import ensure_fonts
+from .install import Autostart
+from .storage import reset_archive_path
 
 log = logging.getLogger("laishilu.dashboard")
 
@@ -124,6 +139,11 @@ C_GREEN_DARK = (5, 150, 105)
 C_GREEN_SOFT = (231, 248, 241)
 C_AMBER = (217, 119, 6)
 C_AMBER_SOFT = (254, 243, 226)
+C_DANGER = (185, 28, 28)
+C_DANGER_SOFT = (254, 242, 242)
+C_DANGER_HOVER = (254, 226, 226)
+C_DANGER_BORDER = (254, 202, 202)
+C_HOVER_ROW = (248, 249, 253)
 C_SEG_BG = (234, 236, 244)
 C_SEG_BORDER = (221, 224, 236)
 C_PILL_BG = (241, 245, 249)
@@ -141,6 +161,7 @@ FOOTER_H = 44
 WIDE_MIN_CONTENT = 980  # 内容区宽度 >= 此值用宽屏布局（两行），否则用紧凑布局（三行）
 MAX_CONTENT_W = 1440   # 超大窗口（最大化）时内容区最大宽度，居中显示
 MAX_GRID_H = 640       # 卡片区最大高度，多余高度上下留白居中
+SETTINGS_MAX_W = 880   # 设置页内容区最大宽度
 TAB_W, TAB_H, TAB_CONT_W, TAB_CONT_H = 62, 30, 254, 30
 STATUS_W, STATUS_H = 100, 30
 
@@ -280,16 +301,10 @@ if IS_WINDOWS:
     user32.SetProcessDPIAware.argtypes = []
     user32.SetProcessDPIAware.restype = wt.BOOL
 
-    gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
-    gdi32.CreateCompatibleDC.restype = wt.HDC
-    gdi32.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
-    gdi32.CreateCompatibleBitmap.restype = wt.HANDLE
     gdi32.SelectObject.argtypes = [wt.HDC, wt.HANDLE]
     gdi32.SelectObject.restype = wt.HANDLE
     gdi32.DeleteObject.argtypes = [wt.HANDLE]
     gdi32.DeleteObject.restype = wt.BOOL
-    gdi32.DeleteDC.argtypes = [wt.HDC]
-    gdi32.DeleteDC.restype = wt.BOOL
     gdi32.CreateSolidBrush.argtypes = [ctypes.c_uint32]
     gdi32.CreateSolidBrush.restype = wt.HANDLE
     gdi32.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint32]
@@ -301,16 +316,6 @@ if IS_WINDOWS:
     gdi32.Rectangle.restype = wt.BOOL
     gdi32.Ellipse.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     gdi32.Ellipse.restype = wt.BOOL
-    gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                             wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD]
-    gdi32.BitBlt.restype = wt.BOOL
-    gdi32.StretchBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                 wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.DWORD]
-    gdi32.StretchBlt.restype = wt.BOOL
-    gdi32.SetStretchBltMode.argtypes = [wt.HDC, ctypes.c_int]
-    gdi32.SetStretchBltMode.restype = ctypes.c_int
-    gdi32.SetBrushOrgEx.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-    gdi32.SetBrushOrgEx.restype = wt.BOOL
     gdi32.SetBkMode.argtypes = [wt.HDC, ctypes.c_int]
     gdi32.SetBkMode.restype = ctypes.c_int
     gdi32.SetTextColor.argtypes = [wt.HDC, ctypes.c_uint32]
@@ -333,8 +338,6 @@ if IS_WINDOWS:
     WM_LBUTTONUP = 0x0202
     WM_CLOSE = 0x0010
     WM_DESTROY = 0x0002
-    SRCCOPY = 0x00CC0020
-    HALFTONE = 4
     DT_LEFT, DT_CENTER, DT_RIGHT = 0, 1, 2
     DT_VCENTER, DT_SINGLELINE = 0x4, 0x20
     DT_NOPREFIX, DT_END_ELLIPSIS = 0x800, 0x8000
@@ -343,9 +346,21 @@ if IS_WINDOWS:
     SPI_GETWORKAREA = 0x0030
     IDC_ARROW = 32512
     DEFAULT_CHARSET = 1
-    ANTIALIASED_QUALITY = 4
     CLEARTYPE_QUALITY = 5
-    FONT_FACE = "Microsoft YaHei UI"
+    _FONT_FACE: str | None = None
+    _GP_OK: bool | None = None
+
+    def _font_face() -> str:
+        global _FONT_FACE
+        if _FONT_FACE is None:
+            _FONT_FACE = ensure_fonts()
+        return _FONT_FACE
+
+    def _gp_ok() -> bool:
+        global _GP_OK
+        if _GP_OK is None:
+            _GP_OK = _gp.available()
+        return _GP_OK
 
     def _cr(rgb: tuple[int, int, int]) -> int:
         return rgb[0] | (rgb[1] << 8) | (rgb[2] << 16)
@@ -386,7 +401,7 @@ if IS_WINDOWS:
         wc.lpfnWndProc = ctypes.cast(_wndproc_ref, ctypes.c_void_p)
         wc.hInstance = hinst
         wc.hCursor = user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
-        wc.hbrBackground = None  # 全部由 WM_PAINT 双缓冲绘制
+        wc.hbrBackground = None  # 全部由 WM_PAINT 绘制
         wc.lpszClassName = CLASS_NAME
         wc.hIcon = _load_app_icon(hinst)
         wc.hIconSm = wc.hIcon
@@ -396,14 +411,17 @@ if IS_WINDOWS:
         _class_atom = atom or 1
 
     class DashboardWindow:
-        """软件内主界面窗口（非模态，和托盘共用主线程消息循环；可自由缩放 / 最大化）。"""
+        """软件内主界面窗口（非模态，和托盘共用主线程消息循环；可自由缩放 / 最大化）。
+        同一个窗口内包含「主界面」与「设置」两个视图（右上角返回）。"""
 
-        def __init__(self, controller, storage, now_fn=None, config=None):
+        def __init__(self, controller, storage, now_fn=None, config=None, autostart=None):
             self.controller = controller
             self.storage = storage
             self.now_fn = now_fn or time.time
             self.config = config
+            self.autostart = autostart or Autostart()
             self.hwnd = None
+            self.view = "dashboard"      # dashboard | settings
             self.range_key = "today"
             self.data: dict | None = None
             self.now: int = 0
@@ -411,19 +429,27 @@ if IS_WINDOWS:
             self.end_ts: int = 0
             self._fonts: dict = {}
             self._font_k = 1.0
-            self._k = 1.0            # 逻辑坐标 -> 离屏位图像素 的缩放
-            self._dpi_scale = 1.0    # 逻辑坐标 -> 客户区物理像素 的缩放
+            self._k = 1.0            # 逻辑坐标 -> 物理像素 的缩放
+            self._dpi_scale = 1.0
             self._layout: dict = {}
             self._hit_buttons: list = []
             self._tab_rects: list = []
             self._hover_action: str | None = None
             self._timer = None
+            # 设置页状态
+            self._autostart_checked = False
+            self._data_dir: Path = Path(".")
+            self._archive_dir: Path = Path(".")
+            self.last_archive_path: Path | None = None
+            self.settings_texts: dict = {}
 
         # ------------------------------------------------------------ 打开 / 关闭
-        def open(self) -> None:
-            """创建并显示主界面；已打开时刷新数据并带到前台。"""
+        def open(self, view: str | None = None) -> None:
+            """创建并显示主界面；已打开时刷新数据并带到前台。view='settings' 直接打开设置页。"""
             global _active_window
             enable_dpi_awareness()
+            if view:
+                self.set_view(view)
             if self.hwnd and user32.IsWindow(self.hwnd):
                 self.refresh()
                 self._bring_to_front()
@@ -444,6 +470,8 @@ if IS_WINDOWS:
             x = wa.left + max(0, ((wa.right - wa.left) - w) // 2)
             y = wa.top + max(0, ((wa.bottom - wa.top) - h) // 2)
             self.refresh()
+            if self.view == "settings":
+                self._enter_settings()
             _active_window = self
             try:
                 hwnd = user32.CreateWindowExW(0, CLASS_NAME, WINDOW_TITLE, style, x, y, w, h,
@@ -485,6 +513,36 @@ if IS_WINDOWS:
             except Exception:  # noqa: BLE001
                 pass
             return 1.0
+
+        # ------------------------------------------------------------ 视图切换
+        def set_view(self, view: str) -> None:
+            view = "settings" if view == "settings" else "dashboard"
+            if view == self.view and view != "settings":
+                if self.hwnd:
+                    self._invalidate()
+                return
+            self.view = view
+            self._hover_action = None
+            if view == "settings":
+                self._enter_settings()
+            else:
+                self.refresh()
+                self._invalidate()
+
+        def _enter_settings(self) -> None:
+            try:
+                self._autostart_checked = bool(self.autostart.status())
+            except Exception:  # noqa: BLE001
+                log.exception("read autostart status failed")
+                self._autostart_checked = False
+            if self.config is not None:
+                self._data_dir = Path(self.config.data_dir)
+                self._archive_dir = Path(self.config.archive_dir)
+            else:
+                base = Path(self.storage.db_path).parent if self.storage is not None else Path.home()
+                self._data_dir = base
+                self._archive_dir = base / "archive"
+            self._invalidate()
 
         # ------------------------------------------------------------ 数据
         def refresh(self) -> None:
@@ -609,10 +667,111 @@ if IS_WINDOWS:
                 elif action == "dir":
                     self.controller.open_data_dir()
                 elif action == "settings":
-                    self.controller.open_settings()
-                    self._invalidate()
+                    self.set_view("settings")
+                elif action == "back":
+                    self.set_view("dashboard")
+                elif action == "autostart":
+                    self._toggle_autostart()
+                elif action == "open_data":
+                    self._open_folder(self._data_dir)
+                elif action == "open_archive":
+                    self._open_folder(self._archive_dir)
+                elif action == "change_archive":
+                    self._change_archive_dir()
+                elif action == "reset":
+                    self._do_reset()
             except Exception:  # noqa: BLE001
                 log.exception("dashboard button %s failed", action)
+
+        # ------------------------------------------------------------ 设置页动作
+        def _toggle_autostart(self) -> None:
+            new = not self._autostart_checked
+            try:
+                if new:
+                    self.autostart.install(_sui.build_command())
+                else:
+                    self.autostart.uninstall()
+            except Exception as e:  # noqa: BLE001
+                log.exception("apply autostart setting failed")
+                _sui._msg_info(f"保存失败：无法修改当前用户的启动项，请稍后再试。\n\n{e}",
+                               _sui.SETTINGS_TITLE, self.hwnd)
+                return
+            self._autostart_checked = new
+            if self.storage is not None:
+                try:
+                    self.storage.set_meta("autostart_prompted", "1")
+                except Exception:  # noqa: BLE001
+                    log.exception("save autostart_prompted failed")
+            self._invalidate()
+
+        def _open_folder(self, path) -> None:
+            try:
+                p = Path(path)
+                p.mkdir(parents=True, exist_ok=True)
+                os.startfile(str(p))  # type: ignore[attr-defined]
+            except Exception as e:  # noqa: BLE001
+                log.exception("open folder failed: %s", path)
+                _sui._msg_info(f"无法打开文件夹：\n{path}\n\n{e}", _sui.SETTINGS_TITLE, self.hwnd)
+
+        def _persist_archive_dir(self) -> None:
+            if self.config is None:
+                return
+            default_dir = Path(self.config.data_dir) / "archive"
+            new = "" if self._archive_dir == default_dir else str(self._archive_dir)
+            if str(self.config.get("archive_dir") or "") != new:
+                self.config.set("archive_dir", new)
+                self.config.save()
+
+        def _change_archive_dir(self) -> None:
+            chosen = _sui._choose_folder(self.hwnd, "选择存档文件存放位置", str(self._archive_dir))
+            if not chosen:
+                return
+            p = Path(chosen)
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=str(p)):
+                    pass
+            except OSError as e:
+                _sui._msg_info(f"无法使用这个文件夹：\n{p}\n\n{e}", _sui.SETTINGS_TITLE, self.hwnd)
+                return
+            self._archive_dir = p
+            self._persist_archive_dir()
+            self._invalidate()
+
+        def _do_reset(self) -> None:
+            now = int(self.now_fn())
+            if self.storage is not None:
+                target = self.storage.next_reset_archive(self._archive_dir, now)
+            else:
+                target = reset_archive_path(self._archive_dir, now)
+            text = (
+                "确定要重置数据吗？\n\n"
+                "重置后会开一份新的存档：\n"
+                "  · 当前所有记录会先归档保存为一份只读存档（不会丢失）：\n"
+                f"    {target}\n"
+                "  · 当前记录清空，从现在开始重新记录\n"
+                "  · 已生成的年度报告和设置不受影响\n\n"
+                "存档位置可以在本页面「存档位置」里更改。"
+            )
+            if not _sui._msg_yes_no(text, "来时路 · 重置数据", self.hwnd):
+                return
+            self._persist_archive_dir()
+            try:
+                if self.controller is not None and hasattr(self.controller, "reset_data"):
+                    path = self.controller.reset_data()
+                elif self.storage is not None:
+                    path = self.storage.archive_and_reset(self._archive_dir, now)
+                else:
+                    raise RuntimeError("没有可用的数据存储")
+            except Exception as e:  # noqa: BLE001
+                log.exception("reset data failed")
+                _sui._msg_info(f"重置失败：\n{e}", _sui.SETTINGS_TITLE, self.hwnd)
+                return
+            self.last_archive_path = Path(path) if path else None
+            self.refresh()
+            self._invalidate()
+            _sui._msg_info("已重置，新的存档已开始记录。\n\n旧记录已归档保存到：\n"
+                           f"{path}", "来时路 · 重置完成", self.hwnd)
 
         # ------------------------------------------------------------ 绘制入口
         def _on_paint(self, hwnd) -> None:
@@ -632,29 +791,14 @@ if IS_WINDOWS:
                 except Exception:  # noqa: BLE001
                     pass
                 scale = dpi / 96.0
-                # 超采样倍数：普通窗口 2x，很大的窗口（最大化等）1.5x，兼顾抗锯齿与内存
-                ss = 2.0 if (w * h <= 2_200_000) else 1.5
-                bw = max(1, int(round(w * ss)))
-                bh = max(1, int(round(h * ss)))
-                mdc = gdi32.CreateCompatibleDC(hdc)
-                bmp = gdi32.CreateCompatibleBitmap(hdc, bw, bh)
-                old = gdi32.SelectObject(mdc, bmp)
-                try:
-                    self._dpi_scale = scale
-                    self._k = scale * (bw / float(w))
-                    lw, lh = w / scale, h / scale
-                    self._draw(mdc, lw, lh)
-                    gdi32.SetStretchBltMode(hdc, HALFTONE)
-                    gdi32.SetBrushOrgEx(hdc, 0, 0, None)
-                    gdi32.StretchBlt(hdc, 0, 0, w, h, mdc, 0, 0, bw, bh, SRCCOPY)
-                finally:
-                    gdi32.SelectObject(mdc, old)
-                    gdi32.DeleteObject(bmp)
-                    gdi32.DeleteDC(mdc)
+                self._dpi_scale = scale
+                self._k = scale
+                lw, lh = w / scale, h / scale
+                self._draw(hdc, lw, lh)
             finally:
                 user32.EndPaint(hwnd, ctypes.byref(ps))
 
-        # ------------------------------------------------------------ GDI 基础（逻辑坐标 -> 离屏像素）
+        # ------------------------------------------------------------ 绘制原语（逻辑坐标 -> 物理像素）
         def _font(self, px: int, weight: int):
             if abs(self._font_k - self._k) > 1e-6:
                 self._clear_fonts()
@@ -664,25 +808,33 @@ if IS_WINDOWS:
             f = self._fonts.get(key)
             if f is None:
                 f = gdi32.CreateFontW(-dev, 0, 0, 0, int(weight), 0, 0, 0, DEFAULT_CHARSET,
-                                      0, 0, ANTIALIASED_QUALITY, 0, FONT_FACE)
+                                      0, 0, CLEARTYPE_QUALITY, 0, _font_face())
                 self._fonts[key] = f
             return f
 
         def _fill(self, dc, x, y, w, h, r: int, color, outline=None) -> None:
             k = self._k
-            x, y, w, h = (int(round(v * k)) for v in (x, y, w, h))
-            if w <= 0 or h <= 0:
+            X, Y = int(round(x * k)), int(round(y * k))
+            W = max(0, int(round((x + w) * k)) - X)
+            H = max(0, int(round((y + h) * k)) - Y)
+            if W <= 0 or H <= 0:
                 return
-            r = max(0, min(int(round(r * k)), w // 2, h // 2))
+            R = max(0.0, min(float(r) * k, W / 2.0, H / 2.0))
+            if _gp_ok():
+                _gp.fill_round_rect(dc, X, Y, W, H, R, color, outline,
+                                    max(1.0, round(k * 1.0)) if outline is not None else 0.0)
+                return
+            # GDI+ 不可用时的回退（Windows 10/11 上不会走到）
             brush = gdi32.CreateSolidBrush(_cr(color))
-            pen_w = max(1, int(round(k))) if outline is not None else 1
-            pen = gdi32.CreatePen(PS_SOLID, pen_w, _cr(outline if outline is not None else color))
+            pen = gdi32.CreatePen(PS_SOLID, max(1, int(round(k))),
+                                  _cr(outline if outline is not None else color))
             ob = gdi32.SelectObject(dc, brush)
             op = gdi32.SelectObject(dc, pen)
-            if r > 0:
-                gdi32.RoundRect(dc, x, y, x + w, y + h, r * 2, r * 2)
+            ri = int(round(R))
+            if ri > 0:
+                gdi32.RoundRect(dc, X, Y, X + W, Y + H, ri * 2, ri * 2)
             else:
-                gdi32.Rectangle(dc, x, y, x + w, y + h)
+                gdi32.Rectangle(dc, X, Y, X + W, Y + H)
             gdi32.SelectObject(dc, ob)
             gdi32.SelectObject(dc, op)
             gdi32.DeleteObject(brush)
@@ -690,17 +842,31 @@ if IS_WINDOWS:
 
         def _dot(self, dc, x, y, size: float, color) -> None:
             k = self._k
-            x1, y1 = int(round(x * k)), int(round(y * k))
-            x2, y2 = int(round((x + size) * k)), int(round((y + size) * k))
+            X, Y = int(round(x * k)), int(round(y * k))
+            S = max(1, int(round(size * k)))
+            if _gp_ok():
+                _gp.fill_ellipse(dc, X, Y, S, S, color)
+                return
             brush = gdi32.CreateSolidBrush(_cr(color))
             pen = gdi32.CreatePen(PS_SOLID, 1, _cr(color))
             ob = gdi32.SelectObject(dc, brush)
             op = gdi32.SelectObject(dc, pen)
-            gdi32.Ellipse(dc, x1, y1, x2, y2)
+            gdi32.Ellipse(dc, X, Y, X + S, Y + S)
             gdi32.SelectObject(dc, ob)
             gdi32.SelectObject(dc, op)
             gdi32.DeleteObject(brush)
             gdi32.DeleteObject(pen)
+
+        def _check(self, dc, x, y, size: float, color) -> None:
+            """勾选标记（矢量折线，圆头）。"""
+            k = self._k
+            pts = [
+                (int(round((x + size * 0.24) * k)), int(round((y + size * 0.52) * k))),
+                (int(round((x + size * 0.43) * k)), int(round((y + size * 0.71) * k))),
+                (int(round((x + size * 0.77) * k)), int(round((y + size * 0.31) * k))),
+            ]
+            if _gp_ok():
+                _gp.stroke_polyline(dc, pts, color, max(1.5, 2.0 * k), round_caps=True)
 
         def _text(self, dc, x, y, w, h, s, px: int, weight: int, color,
                   align: str = "left", ellipsis: bool = True) -> None:
@@ -717,6 +883,12 @@ if IS_WINDOWS:
             if ellipsis:
                 flags |= DT_END_ELLIPSIS
             user32.DrawTextW(dc, s, len(s), ctypes.byref(rc), flags)
+
+        def _text_block(self, dc, x, y, w, lines, px: int, weight: int, color,
+                        line_h: float = 20.0, align: str = "left", ellipsis: bool = False) -> None:
+            for i, line in enumerate(lines):
+                self._text(dc, x, y + i * line_h, w, line_h, line, px, weight, color, align,
+                           ellipsis=ellipsis)
 
         def _tw(self, dc, s: str, px: int, weight: int) -> float:
             """文本宽度（逻辑像素）。"""
@@ -738,8 +910,21 @@ if IS_WINDOWS:
         def _empty(self, dc, x, y, w, h, text: str = "该区间还没有记录") -> None:
             self._text(dc, x, y, w, h, text, 13, 400, C_FAINT, "center", ellipsis=False)
 
+        def _button(self, dc, x, y, w, h, label: str, action: str, kind: str = "normal"):
+            hovered = self._hover_action == action
+            if kind == "danger":
+                bg, border, fg = (C_DANGER_HOVER if hovered else C_DANGER_SOFT), C_DANGER_BORDER, C_DANGER
+            else:
+                bg, border, fg = (C_ACCENT_SOFT if hovered else C_CARD), C_SEG_BORDER, C_ACCENT_DARK
+            self._fill(dc, x, y, w, h, 8, bg, border)
+            self._text(dc, x, y, w, h, label, 12, 600, fg, "center", ellipsis=False)
+            return (x, y, w, h, action)
+
         # ------------------------------------------------------------ 整体绘制
         def _draw(self, dc, w: float, h: float) -> None:
+            if self.view == "settings":
+                self._draw_settings(dc, w, h)
+                return
             if self.data is None:
                 self.data = _empty_data()
             self._layout = compute_layout(w, h)
@@ -1007,7 +1192,7 @@ if IS_WINDOWS:
             x0 = self._layout.get("x0", MARGIN)
             right = x0 + self._layout.get("content_w", w - 2 * MARGIN)
             # 右侧按钮（从右向左排）
-            buttons = [("打开年度报告", "report"), ("数据目录", "dir"), ("设置…", "settings")]
+            buttons = [("打开年度报告", "report"), ("数据目录", "dir"), ("设置", "settings")]
             bx_right = right
             rects = []
             for label, action in buttons:
@@ -1041,10 +1226,105 @@ if IS_WINDOWS:
                 left = "数据只保存在本机"
             self._text(dc, cx, fy, max(0.0, left_limit - cx), bh, left, 11, 400, C_FAINT)
 
+        # ------------------------------------------------------------ 设置页（同一窗口内）
+        def _draw_settings(self, dc, w: float, h: float) -> None:
+            content_w = min(float(SETTINGS_MAX_W), max(200.0, w - 2 * MARGIN))
+            x0 = (w - content_w) / 2.0
+            self._fill(dc, 0, 0, w, h, 0, C_BG)
+            self._tab_rects = []
+            self._layout = {}
+            rects: list = []
+
+            # 顶栏：品牌 + 副标题 + 右上角「← 返回主页面」
+            self._text(dc, x0, 14, 140, 34, "来时路", 22, 700, C_TEXT, ellipsis=False)
+            tw = self._tw(dc, "来时路", 22, 700)
+            self._text(dc, x0 + tw + 12, 16, 200, 30, "设置", 12, 400, C_FAINT, ellipsis=False)
+            back_label = "← 返回主页面"
+            back_w = self._tw(dc, back_label, 12, 600) + 30
+            rects.append(self._button(dc, x0 + content_w - back_w, 21, back_w, 32, back_label, "back"))
+
+            # 1) 开机自动启动
+            y = 66.0
+            h1 = 136.0
+            self._card(dc, x0, y, content_w, h1)
+            self._text(dc, x0 + 22, y + 14, content_w - 44, 24, "开机自动启动", 15, 700, C_TEXT,
+                       ellipsis=False)
+            row_x, row_y, row_w, row_h = x0 + 18, y + 42, content_w - 36, 34
+            if self._hover_action == "autostart":
+                self._fill(dc, row_x, row_y, row_w, row_h, 8, C_HOVER_ROW)
+            bx, by, bs = x0 + 24, y + 49, 20
+            if self._autostart_checked:
+                self._fill(dc, bx, by, bs, bs, 6, C_ACCENT)
+                self._check(dc, bx, by, bs, (255, 255, 255))
+            else:
+                self._fill(dc, bx, by, bs, bs, 6, C_CARD, C_SEG_BORDER)
+            self._text(dc, bx + bs + 12, row_y, row_w - bs - 20, row_h,
+                       "登录 Windows 后自动启动来时路", 13, 500, C_TEXT, ellipsis=False)
+            rects.append((row_x, row_y, row_w, row_h, "autostart"))
+            hint = _sui.HINT_ON if self._autostart_checked else _sui.HINT_OFF
+            hint_lines = hint.split("\n")
+            self._text_block(dc, x0 + 24, y + 84, content_w - 48, hint_lines, 12, 400, C_SUB, 20.0)
+            self.settings_texts = {
+                "data_path": str(self._data_dir),
+                "archive_path": str(self._archive_dir),
+                "autostart_hint": hint,
+            }
+
+            # 2) 数据位置
+            y += h1 + 14
+            h2 = 108.0
+            self._card(dc, x0, y, content_w, h2)
+            self._text(dc, x0 + 22, y + 14, content_w - 44, 24, "数据位置", 15, 700, C_TEXT,
+                       ellipsis=False)
+            btn_w = 100
+            self._text(dc, x0 + 24, y + 44, content_w - 48 - btn_w - 14, 24, str(self._data_dir),
+                       12, 500, C_BODY, ellipsis=True)
+            rects.append(self._button(dc, x0 + content_w - 22 - btn_w, y + 41, btn_w, 30,
+                                      "打开文件夹", "open_data"))
+            self._text(dc, x0 + 24, y + 76, content_w - 48, 20,
+                       "当前记录（usage.db）保存在这里。", 11, 400, C_FAINT, ellipsis=False)
+
+            # 3) 存档位置
+            y += h2 + 14
+            h3 = 128.0
+            self._card(dc, x0, y, content_w, h3)
+            self._text(dc, x0 + 22, y + 14, content_w - 44, 24, "存档位置", 15, 700, C_TEXT,
+                       ellipsis=False)
+            bw_open, bw_change = 58, 74
+            btn_right = x0 + content_w - 22
+            rects.append(self._button(dc, btn_right - bw_change, y + 41, bw_change, 30,
+                                      "更改…", "change_archive"))
+            rects.append(self._button(dc, btn_right - bw_change - 8 - bw_open, y + 41, bw_open, 30,
+                                      "打开", "open_archive"))
+            path_w = content_w - 48 - bw_change - bw_open - 8 - 14
+            self._text(dc, x0 + 24, y + 44, path_w, 24, str(self._archive_dir), 12, 500, C_BODY,
+                       ellipsis=True)
+            self._text(dc, x0 + 24, y + 78, content_w - 48, 20,
+                       "重置数据或跨年归档时，旧记录会以只读存档保存到这里（不在安装目录里）。",
+                       11, 400, C_FAINT, ellipsis=False)
+
+            # 4) 重置数据
+            y += h3 + 14
+            h4 = 108.0
+            self._card(dc, x0, y, content_w, h4)
+            self._text(dc, x0 + 22, y + 14, content_w - 44, 24, "重置数据", 15, 700, C_TEXT,
+                       ellipsis=False)
+            self._text_block(dc, x0 + 24, y + 44, content_w - 48 - 120 - 14,
+                             ["把当前所有记录归档成一份新存档，然后从空白开始新的记录。",
+                              "已生成的年度报告和设置不受影响。"], 12, 400, C_SUB, 20.0)
+            rects.append(self._button(dc, x0 + content_w - 22 - 108, y + 44, 108, 30,
+                                      "重置数据…", "reset", kind="danger"))
+
+            # 底部说明
+            self._text(dc, x0, y + h4 + 14, content_w, 20,
+                       "修改会立即生效并保存 · 所有数据只保存在本机", 11, 400, C_FAINT,
+                       "center", ellipsis=False)
+            self._hit_buttons = rects
+
 else:  # 非 Windows 占位
 
     class DashboardWindow:  # type: ignore[no-redef]
-        def __init__(self, controller, storage, now_fn=None, config=None):
+        def __init__(self, controller, storage, now_fn=None, config=None, autostart=None):
             raise RuntimeError("主界面仅支持 Windows")
 
 

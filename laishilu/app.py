@@ -138,18 +138,17 @@ class LaishiluApp:
         log.info("data reset, archive saved to: %s", path)
         return path
 
-    def open_dashboard(self) -> None:
+    def open_dashboard(self, view: str | None = None) -> None:
         """打开软件内主界面（展示已记录的数据）；已在打开状态则刷新并带到前台。"""
         from .dashboard_ui import DashboardWindow
         if self._dashboard is None:
             self._dashboard = DashboardWindow(self, self.storage, now_fn=self.timesync.now,
                                               config=self.config)
-        self._dashboard.open()
+        self._dashboard.open(view=view)
 
     def open_settings(self) -> None:
-        """打开设置窗口（开机自启开关 + 数据/存档位置 + 重置数据）。"""
-        from .settings_ui import SettingsDialog
-        SettingsDialog(self.storage, config=self.config, controller=self).show()
+        """打开主界面并切到设置页（同一窗口内，右上角可返回主页面）。"""
+        self.open_dashboard(view="settings")
 
     # ------------------------------------------------------------ 生命周期
     def start(self) -> None:

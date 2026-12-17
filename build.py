@@ -77,6 +77,7 @@ def build_exe() -> Path:
         "--icon", str(ICON),
         "--version-file", str(version_file),
         "--add-data", f"{ROOT / 'laishilu' / 'schema.sql'};laishilu",
+        "--add-data", f"{ROOT / 'laishilu' / 'fonts'};laishilu/fonts",
         "--distpath", str(DIST),
         "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD),

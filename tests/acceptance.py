@@ -113,6 +113,62 @@ def expected_from_events(events, start, end):
 
 
 # ================================================================ 验收用例
+
+def open_dashboard_in_thread(win):
+    """在后台线程打开主界面并跑消息循环；返回 (thread, tid_list)。"""
+    tid: list[int] = []
+    ready = threading.Event()
+
+    def run():
+        tid.append(ctypes.windll.kernel32.GetCurrentThreadId())
+        win.open()
+        ready.set()
+        msg = ctypes.wintypes.MSG()
+        while ctypes.windll.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            ctypes.windll.user32.TranslateMessage(ctypes.byref(msg))
+            ctypes.windll.user32.DispatchMessageW(ctypes.byref(msg))
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    ready.wait(3)
+    return th, tid
+
+
+def click_dashboard_action(win, hwnd, action, wait=None, timeout=4.0):
+    """等自绘按钮出现后点击其中心；wait 为等待的布尔条件（可选）。"""
+    hit = {}
+    for _ in range(120):
+        hit = {a: (x, y, w, h) for x, y, w, h, a in win._hit_buttons}
+        if action in hit:
+            break
+        time.sleep(0.05)
+    if action not in hit:
+        raise AssertionError(f"未找到按钮 {action}: {sorted(hit)}")
+    x, y, w, h = hit[action]
+    sc = win._dpi_scale or 1.0
+    mx, my = int(round((x + w / 2) * sc)), int(round((y + h / 2) * sc))
+    ctypes.windll.user32.PostMessageW(hwnd, 0x0202, 0, (my << 16) | mx)
+    if wait is not None:
+        end = time.time() + timeout
+        while time.time() < end and not wait():
+            time.sleep(0.05)
+        return wait()
+    time.sleep(0.25)
+    return True
+
+
+def close_dashboard_in_thread(win, th, tid, timeout=3.0):
+    if win.hwnd:
+        ctypes.windll.user32.PostMessageW(win.hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        for _ in range(80):
+            if win.hwnd is None:
+                break
+            time.sleep(0.05)
+    if tid:
+        ctypes.windll.user32.PostThreadMessageW(tid[0], 0x0012, 0, 0)  # WM_QUIT
+    th.join(timeout=timeout)
+
+
 class AcceptanceTests(unittest.TestCase):
     maxDiff = None
 
@@ -603,8 +659,7 @@ class AcceptanceTests(unittest.TestCase):
     # ---------------------------------------------------------- FR-14
     def test_fr14_autostart_prompt_and_settings(self):
         from laishilu import settings_ui
-        from laishilu.settings_ui import (HINT_OFF, HINT_ON, ID_CHECK_AUTOSTART, ID_LBL_HINT,
-                                          IDOK, SettingsDialog, user32)
+        from laishilu.settings_ui import HINT_OFF, HINT_ON, user32
 
         # 1) 不再全自动注册；首次启动只询问一次，且默认按钮为「否」
         app_src = (ROOT / "laishilu" / "app.py").read_text(encoding="utf-8")
@@ -638,36 +693,62 @@ class AcceptanceTests(unittest.TestCase):
             self.assertNotIn("Laishilu", backend2)
             self.assertEqual(env2.st.get_meta("autostart_prompted"), "1")
 
-            # 4) 设置窗口：真实创建窗口，勾选/取消切换提示文字，保存写回设置
-            def text_of(h):
-                buf = ctypes.create_unicode_buffer(2048)
-                user32.GetWindowTextW(h, buf, 2048)
-                return buf.value
-
+            # 4) 设置页整合在主界面窗口内（不单独开窗口）：点「设置」切入、右上角返回、开关立即生效
+            from laishilu.dashboard_ui import DashboardWindow
             backend3: dict = {}
-            dlg = SettingsDialog(storage=env2.st, autostart=Autostart(backend=backend3))
-            th = threading.Thread(target=dlg.show, daemon=True)
-            th.start()
-            hwnd = None
-            for _ in range(100):
-                hwnd = user32.FindWindowW("LaishiluSettingsWnd", "来时路 · 设置")
-                if hwnd:
-                    break
-                time.sleep(0.05)
-            self.assertTrue(hwnd, "设置窗口创建失败")
-            chk = user32.GetDlgItem(hwnd, ID_CHECK_AUTOSTART)
-            hint = user32.GetDlgItem(hwnd, ID_LBL_HINT)
-            self.assertEqual(user32.SendMessageW(chk, 0xF0, 0, 0), 0)  # 初始未勾选
-            self.assertEqual(text_of(hint), HINT_OFF)
-            user32.SendMessageW(chk, 0xF5, 0, 0)  # BM_CLICK
-            time.sleep(0.2)
-            self.assertEqual(user32.SendMessageW(chk, 0xF0, 0, 0), 1)
-            self.assertEqual(text_of(hint), HINT_ON)
-            user32.SendMessageW(user32.GetDlgItem(hwnd, IDOK), 0xF5, 0, 0)
-            th.join(timeout=3)
-            self.assertFalse(th.is_alive())
-            self.assertTrue(dlg.result)
-            self.assertEqual(backend3.get("Laishilu"), '"C:/fake/来时路.exe"')
+
+            class Ctl:
+                is_paused = False
+                collector = None
+
+                def open_report(self):
+                    pass
+
+                def open_data_dir(self):
+                    pass
+
+            win = DashboardWindow(Ctl(), env2.st, now_fn=env2.clock.now, config=env2.cfg,
+                                  autostart=Autostart(backend=backend3))
+            th, tid = open_dashboard_in_thread(win)
+            try:
+                hwnd = win.hwnd
+                self.assertTrue(hwnd, "主界面窗口创建失败")
+                self.assertEqual(win.view, "dashboard")
+                self.assertTrue(click_dashboard_action(win, hwnd, "settings",
+                                                       wait=lambda: win.view == "settings"))
+                for _ in range(80):
+                    if win.settings_texts:
+                        break
+                    time.sleep(0.05)
+                # 仍是同一个主界面窗口（不是新开窗口）
+                self.assertFalse(user32.FindWindowW("LaishiluSettingsWnd", None))
+                self.assertEqual(win.settings_texts["autostart_hint"], HINT_OFF)
+                self.assertEqual(win._autostart_checked, False)
+                # 勾选 → 立即注册开机自启并切换提示
+                self.assertTrue(click_dashboard_action(
+                    win, hwnd, "autostart",
+                    wait=lambda: win._autostart_checked and backend3.get("Laishilu") == '"C:/fake/来时路.exe"'))
+                for _ in range(80):
+                    if win.settings_texts.get("autostart_hint") == HINT_ON:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(win.settings_texts["autostart_hint"], HINT_ON)
+                self.assertEqual(backend3.get("Laishilu"), '"C:/fake/来时路.exe"')
+                self.assertEqual(env2.st.get_meta("autostart_prompted"), "1")
+                # 取消勾选 → 移除开机自启并切回提示
+                self.assertTrue(click_dashboard_action(
+                    win, hwnd, "autostart",
+                    wait=lambda: (not win._autostart_checked) and "Laishilu" not in backend3))
+                for _ in range(80):
+                    if win.settings_texts.get("autostart_hint") == HINT_OFF:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(win.settings_texts["autostart_hint"], HINT_OFF)
+                # 右上角「返回主页面」→ 回到数据页
+                self.assertTrue(click_dashboard_action(win, hwnd, "back",
+                                                       wait=lambda: win.view == "dashboard"))
+            finally:
+                close_dashboard_in_thread(win, th, tid)
         finally:
             settings_ui.prompt_autostart, settings_ui.build_command = orig_prompt, orig_build
 
@@ -897,8 +978,28 @@ class AcceptanceTests(unittest.TestCase):
         ui_src = (ROOT / "laishilu" / "dashboard_ui.py").read_text(encoding="utf-8")
         self.assertIn("enable_dpi_awareness", app_src)
         self.assertIn("SetProcessDpiAwarenessContext", ui_src)
-        self.assertIn("HALFTONE", ui_src)          # 超采样抗锯齿
         self.assertIn("游戏排行榜", ui_src)
+        # 渲染：GDI+ 矢量抗锯齿（无超采样位图缩回）+ GDI ClearType 文本 + 内置思源黑体
+        self.assertNotIn("HALFTONE", ui_src)
+        self.assertNotIn("StretchBlt", ui_src)
+        self.assertIn("gdiplus", ui_src)
+        self.assertIn("CLEARTYPE_QUALITY", ui_src)
+        self.assertIn("ensure_fonts", ui_src)
+        gp_src = (ROOT / "laishilu" / "gdiplus.py").read_text(encoding="utf-8")
+        self.assertIn("GdipSetSmoothingMode", gp_src)
+        self.assertIn("GdipFillPath", gp_src)
+        self.assertIn("GdipDrawLines", gp_src)
+        fonts_src = (ROOT / "laishilu" / "fonts.py").read_text(encoding="utf-8")
+        self.assertIn("AddFontResourceExW", fonts_src)
+        self.assertIn("Laishilu Sans", fonts_src)
+        for fn in ("LaishiluSans-Regular.otf", "LaishiluSans-Medium.otf",
+                   "LaishiluSans-Bold.otf", "OFL.txt"):
+            self.assertTrue((ROOT / "laishilu" / "fonts" / fn).is_file(), f"缺少内置字体文件 {fn}")
+        from laishilu.fonts import ensure_fonts
+        self.assertEqual(ensure_fonts(), "Laishilu Sans")
+        # 设置页在主界面窗口内：窗口类只有 LaishiluDashboardWnd，不再有独立设置窗口类
+        self.assertNotIn("LaishiluSettingsWnd", ui_src)
+        self.assertIn("返回主页面", ui_src)
 
     # ---------------------------------------------------------- FR-12
     def test_fr12_compliance(self):
@@ -1016,16 +1117,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_fr16_settings_data_archive_reset(self):
         import ctypes.wintypes as wt
         from laishilu import settings_ui
-        from laishilu.settings_ui import (ID_BTN_CHANGE_ARCHIVE, ID_BTN_OPEN_DATA, ID_BTN_RESET,
-                                          ID_LBL_ARCHIVE_PATH, ID_LBL_DATA_PATH, IDOK,
-                                          SettingsDialog, user32)
-        user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-        user32.GetWindowTextW.restype = ctypes.c_int
-
-        def text_of(h):
-            buf = ctypes.create_unicode_buffer(2048)
-            user32.GetWindowTextW(h, buf, 2048)
-            return buf.value
+        from laishilu.settings_ui import user32
 
         # 1) 存档目录：默认在数据目录下的 archive（不在安装目录），可在设置里自定义
         env = make_env()
@@ -1062,7 +1154,8 @@ class AcceptanceTests(unittest.TestCase):
         again = env.st.next_reset_archive(env.cfg.archive_dir, now)
         self.assertEqual(again.name, "usage_reset_20261217-233000_2.db", "同名时间戳不覆盖")
 
-        # 3) 设置窗口：数据位置/存档位置显示、打开文件夹、更改存档位置、重置数据（先提示新存档路径）
+        # 3) 设置页（整合在主界面窗口内）：数据位置/存档位置显示、打开文件夹、更改存档位置、重置数据
+        from laishilu.dashboard_ui import DashboardWindow
         env2 = make_env()
         seed.seed_sample(env2.st.conn)
         env2.st.set_meta("autostart_prompted", "1")
@@ -1079,51 +1172,69 @@ class AcceptanceTests(unittest.TestCase):
         settings_ui._choose_folder = lambda parent, title, initial=None: new_arch
         settings_ui._msg_yes_no = lambda text, title, parent=None: (prompts.append(text) or True)
         settings_ui._msg_info = lambda text, title, parent=None: infos.append(text)
+
+        class Ctl:
+            is_paused = False
+            collector = None
+
+            def open_report(self):
+                pass
+
+            def open_data_dir(self):
+                pass
+
+        win = DashboardWindow(Ctl(), env2.st, now_fn=env2.clock.now, config=env2.cfg,
+                              autostart=Autostart(backend=backend))
+        th, tid = open_dashboard_in_thread(win)
         try:
-            dlg = SettingsDialog(storage=env2.st, autostart=Autostart(backend=backend),
-                                 config=env2.cfg)
-            th = threading.Thread(target=dlg.show, daemon=True)
-            th.start()
-            hwnd = None
-            for _ in range(100):
-                hwnd = user32.FindWindowW("LaishiluSettingsWnd", "来时路 · 设置")
-                if hwnd:
+            hwnd = win.hwnd
+            self.assertTrue(hwnd, "主界面窗口创建失败")
+            # 进入设置页（同一窗口内）
+            self.assertTrue(click_dashboard_action(win, hwnd, "settings",
+                                                   wait=lambda: win.view == "settings"))
+            for _ in range(80):
+                if win.settings_texts:
                     break
                 time.sleep(0.05)
-            self.assertTrue(hwnd, "设置窗口创建失败")
-            self.assertEqual(text_of(user32.GetDlgItem(hwnd, ID_LBL_DATA_PATH)),
-                             str(env2.cfg.data_dir))
-            self.assertEqual(text_of(user32.GetDlgItem(hwnd, ID_LBL_ARCHIVE_PATH)),
-                             str(env2.cfg.archive_dir))
+            self.assertEqual(win.settings_texts["data_path"], str(env2.cfg.data_dir))
+            self.assertEqual(win.settings_texts["archive_path"], str(env2.cfg.archive_dir))
+            self.assertFalse(user32.FindWindowW("LaishiluSettingsWnd", None), "不应再单独打开设置窗口")
             # 打开数据文件夹
-            user32.SendMessageW(user32.GetDlgItem(hwnd, ID_BTN_OPEN_DATA), 0xF5, 0, 0)
-            time.sleep(0.2)
+            self.assertTrue(click_dashboard_action(win, hwnd, "open_data",
+                                                   wait=lambda: len(opened) == 1))
             self.assertEqual(opened, [str(env2.cfg.data_dir)])
-            # 更改存档位置
-            user32.SendMessageW(user32.GetDlgItem(hwnd, ID_BTN_CHANGE_ARCHIVE), 0xF5, 0, 0)
-            time.sleep(0.2)
-            self.assertEqual(text_of(user32.GetDlgItem(hwnd, ID_LBL_ARCHIVE_PATH)), new_arch)
+            # 更改存档位置 → 立即保存到 config
+            self.assertTrue(click_dashboard_action(
+                win, hwnd, "change_archive",
+                wait=lambda: win._archive_dir == Path(new_arch) and str(env2.cfg.get("archive_dir")) == new_arch))
+            for _ in range(80):
+                if win.settings_texts.get("archive_path") == new_arch:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(win.settings_texts["archive_path"], new_arch)
+            self.assertEqual(Config(env2.dir).archive_dir, Path(new_arch))
             # 重置数据：确认提示里给出新存档的完整路径；确认后旧记录归档、当前库清空
             n_before = env2.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
             self.assertGreater(n_before, 0)
-            user32.SendMessageW(user32.GetDlgItem(hwnd, ID_BTN_RESET), 0xF5, 0, 0)
-            time.sleep(0.4)
-            self.assertEqual(len(prompts), 1)
+            self.assertTrue(click_dashboard_action(
+                win, hwnd, "reset",
+                wait=lambda: len(prompts) == 1 and len(infos) == 1))
             self.assertIn("新的存档", prompts[0])
             self.assertIn(new_arch, prompts[0])
             self.assertIn("usage_reset_", prompts[0])
-            self.assertEqual(len(infos), 1)
             self.assertEqual(env2.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 0)
-            archive_file = dlg.last_archive_path
+            archive_file = win.last_archive_path
             self.assertTrue(archive_file and archive_file.exists())
             self.assertTrue(str(archive_file).startswith(new_arch))
             self.assertIn(str(archive_file), infos[0])
             self.assertEqual(env2.cfg.get("archive_dir"), new_arch)
             self.assertEqual(Config(env2.dir).archive_dir, Path(new_arch))
-            user32.SendMessageW(user32.GetDlgItem(hwnd, IDOK), 0xF5, 0, 0)
-            th.join(timeout=3)
-            self.assertFalse(th.is_alive())
+            self.assertEqual(win.data["kpis"]["sessions"], 0, "重置后主界面数据应刷新为空")
+            # 返回主页面
+            self.assertTrue(click_dashboard_action(win, hwnd, "back",
+                                                   wait=lambda: win.view == "dashboard"))
         finally:
+            close_dashboard_in_thread(win, th, tid)
             os.startfile = orig_startfile
             settings_ui._choose_folder = orig_choose
             settings_ui._msg_yes_no = orig_yesno
@@ -1161,9 +1272,9 @@ FR_META = {
     "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
     "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
     "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮、自动刷新、单实例唤起；"
-                                           "可拖拽缩放 + 自适应布局 + 抗锯齿；排除自身（角落展示）；独立游戏排行榜"),
-    "test_fr16_settings_data_archive_reset": ("FR-16", "设置界面：显示当前数据位置并可打开文件夹；存档位置可更改；"
-                                                        "重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录"),
+                                           "可拖拽缩放 + 自适应布局 + GDI+ 矢量抗锯齿 + 内置思源黑体；排除自身（角落展示）；独立游戏排行榜"),
+    "test_fr16_settings_data_archive_reset": ("FR-16", "设置页（整合在主界面窗口内，右上角返回）：显示当前数据位置并可打开文件夹；"
+                                                        "存档位置可更改；重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录"),
 }
 
 
