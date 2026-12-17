@@ -17,6 +17,19 @@ from pathlib import Path
 from . import db as _db
 
 BACKUP_PREFIX = "usage-"
+RESET_PREFIX = "usage_reset_"
+
+
+def reset_archive_path(archive_dir: str | os.PathLike, now: int) -> Path:
+    """重置时新存档的文件路径：usage_reset_<时间戳>.db，已存在则加序号，绝不覆盖。"""
+    archive_dir = Path(archive_dir)
+    stamp = datetime.fromtimestamp(int(now)).strftime("%Y%m%d-%H%M%S")
+    target = archive_dir / f"{RESET_PREFIX}{stamp}.db"
+    n = 2
+    while target.exists():
+        target = archive_dir / f"{RESET_PREFIX}{stamp}_{n}.db"
+        n += 1
+    return target
 
 
 class Storage:
@@ -194,4 +207,53 @@ class Storage:
             self.conn.commit()
             self.log_sync(int(now if now is not None else time.time()), "archive", str(target), True,
                           None, f"year={int(year)}")
+            return target
+
+    # ------------------------------------------------------------ 重置（新存档）
+    def next_reset_archive(self, archive_dir=None, now: int | None = None) -> Path:
+        """计算下一次重置时新存档的完整路径（不创建文件，用于确认提示里显示）。"""
+        now = int(now if now is not None else time.time())
+        if archive_dir is None:
+            archive_dir = self.config.archive_dir if self.config is not None else self.db_path.parent / "archive"
+        return reset_archive_path(archive_dir, now)
+
+    def archive_and_reset(self, archive_dir=None, now: int | None = None) -> Path:
+        """把当前记录归档为一份新存档（只读），然后清空当前库，开始一份新的空记录。
+
+        - 旧数据完整保存在 <archive_dir>/usage_reset_<时间戳>.db，绝不覆盖已有文件
+        - 当前库清空 usage_events / game_runs / sync_log，保留设置类 meta（开机自启、暂停等）
+        - 返回新存档文件路径
+        """
+        now = int(now if now is not None else time.time())
+        if archive_dir is None:
+            archive_dir = self.config.archive_dir if self.config is not None else self.db_path.parent / "archive"
+        archive_dir = Path(archive_dir)
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            target = reset_archive_path(archive_dir, now)
+            tmp = target.with_name(target.name + ".tmp")
+            try:
+                self._backup_to(tmp)
+                os.replace(tmp, target)
+            finally:
+                tmp.unlink(missing_ok=True)
+            try:
+                os.chmod(target, stat.S_IREAD)  # 只读存档
+            except OSError:
+                pass
+            self.conn.execute("DELETE FROM usage_events")
+            self.conn.execute("DELETE FROM game_runs")
+            self.conn.execute("DELETE FROM sync_log")
+            self.conn.execute(
+                "DELETE FROM meta WHERE key IN ('last_backup_date', 'last_seen_year') "
+                "OR key LIKE 'archived_year_%'")
+            self.conn.commit()
+            _db.meta_set(self.conn, "last_reset_ts", str(now))
+            _db.meta_set(self.conn, "last_reset_archive", str(target))
+            self.conn.commit()
+            try:
+                self.conn.execute("VACUUM")
+            except sqlite3.Error:
+                pass
+            self.log_sync(now, "reset", str(target), True, None, "reset: new archive started")
             return target

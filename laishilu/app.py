@@ -118,6 +118,26 @@ class LaishiluApp:
         except Exception:  # noqa: BLE001
             log.exception("failed to open data dir")
 
+    def open_archive_dir(self) -> None:
+        try:
+            self.config.archive_dir.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(self.config.archive_dir))  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            log.exception("failed to open archive dir")
+
+    def reset_data(self) -> Path | None:
+        """重置数据：把当前记录归档为一份新存档（只读），然后开始一份新的空记录。"""
+        was_paused = self.collector.paused
+        if not was_paused:
+            self.collector.pause()  # 先收尾当前会话，让进行中的记录也进存档
+        try:
+            path = self.storage.archive_and_reset(self.config.archive_dir, self.timesync.now())
+        finally:
+            if not was_paused:
+                self.collector.resume()
+        log.info("data reset, archive saved to: %s", path)
+        return path
+
     def open_dashboard(self) -> None:
         """打开软件内主界面（展示已记录的数据）；已在打开状态则刷新并带到前台。"""
         from .dashboard_ui import DashboardWindow
@@ -127,9 +147,9 @@ class LaishiluApp:
         self._dashboard.open()
 
     def open_settings(self) -> None:
-        """打开设置窗口（开机自启开关 + 提示）。"""
+        """打开设置窗口（开机自启开关 + 数据/存档位置 + 重置数据）。"""
         from .settings_ui import SettingsDialog
-        SettingsDialog(self.storage).show()
+        SettingsDialog(self.storage, config=self.config, controller=self).show()
 
     # ------------------------------------------------------------ 生命周期
     def start(self) -> None:

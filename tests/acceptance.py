@@ -1,4 +1,4 @@
-"""T8 验收脚本：逐条跑 FR-01 ~ FR-15。
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-16。
 
 运行：python tests/acceptance.py
 结果写入项目根目录 acceptance_report.md。
@@ -1012,6 +1012,138 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(cat.resolve("unknownthing.exe", r"D:\Tools\unknownthing.exe", "x", "x").app_name, "unknownthing.exe")
 
 
+    # ---------------------------------------------------------- FR-16
+    def test_fr16_settings_data_archive_reset(self):
+        import ctypes.wintypes as wt
+        from laishilu import settings_ui
+        from laishilu.settings_ui import (ID_BTN_CHANGE_ARCHIVE, ID_BTN_OPEN_DATA, ID_BTN_RESET,
+                                          ID_LBL_ARCHIVE_PATH, ID_LBL_DATA_PATH, IDOK,
+                                          SettingsDialog, user32)
+        user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+
+        def text_of(h):
+            buf = ctypes.create_unicode_buffer(2048)
+            user32.GetWindowTextW(h, buf, 2048)
+            return buf.value
+
+        # 1) 存档目录：默认在数据目录下的 archive（不在安装目录），可在设置里自定义
+        env = make_env()
+        self.assertEqual(env.cfg.archive_dir, Path(env.dir) / "archive")
+        custom = os.path.join(env.dir, "my_archives")
+        env.cfg.set("archive_dir", custom)
+        env.cfg.save()
+        cfg2 = Config(env.dir)
+        self.assertEqual(cfg2.archive_dir, Path(custom))
+        self.assertTrue(cfg2.archive_dir.exists())
+
+        # 2) 归档并重置：旧数据进入只读新存档，当前库清空，设置类 meta 保留
+        seed.seed_sample(env.st.conn)
+        env.st.set_meta("autostart_prompted", "1")
+        env.st.set_meta("last_seen_year", "2026")
+        n_events = env.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
+        self.assertGreater(n_events, 0)
+        now = local_ts(2026, 12, 17, 23, 30, 0)
+        target = env.st.next_reset_archive(env.cfg.archive_dir, now)
+        self.assertEqual(target.name, "usage_reset_20261217-233000.db")
+        got = env.st.archive_and_reset(env.cfg.archive_dir, now)
+        self.assertEqual(got, target)
+        self.assertTrue(got.exists())
+        self.assertEqual(got.stat().st_mode & stat.S_IWRITE, 0, "新存档应为只读")
+        conn = sqlite3.connect(str(got))
+        conn.row_factory = sqlite3.Row
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], n_events)
+        conn.close()
+        self.assertEqual(env.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 0)
+        self.assertEqual(env.st.conn.execute("SELECT COUNT(*) FROM game_runs").fetchone()[0], 0)
+        self.assertEqual(env.st.get_meta("autostart_prompted"), "1")
+        self.assertEqual(env.st.get_meta("last_reset_archive"), str(got))
+        self.assertIsNone(env.st.get_meta("last_seen_year"))
+        again = env.st.next_reset_archive(env.cfg.archive_dir, now)
+        self.assertEqual(again.name, "usage_reset_20261217-233000_2.db", "同名时间戳不覆盖")
+
+        # 3) 设置窗口：数据位置/存档位置显示、打开文件夹、更改存档位置、重置数据（先提示新存档路径）
+        env2 = make_env()
+        seed.seed_sample(env2.st.conn)
+        env2.st.set_meta("autostart_prompted", "1")
+        backend: dict = {}
+        opened: list[str] = []
+        prompts: list[str] = []
+        infos: list[str] = []
+        new_arch = os.path.join(env2.dir, "archives_new")
+        orig_startfile = os.startfile
+        orig_choose = settings_ui._choose_folder
+        orig_yesno = settings_ui._msg_yes_no
+        orig_info = settings_ui._msg_info
+        os.startfile = lambda p, *a, **k: opened.append(str(p))
+        settings_ui._choose_folder = lambda parent, title, initial=None: new_arch
+        settings_ui._msg_yes_no = lambda text, title, parent=None: (prompts.append(text) or True)
+        settings_ui._msg_info = lambda text, title, parent=None: infos.append(text)
+        try:
+            dlg = SettingsDialog(storage=env2.st, autostart=Autostart(backend=backend),
+                                 config=env2.cfg)
+            th = threading.Thread(target=dlg.show, daemon=True)
+            th.start()
+            hwnd = None
+            for _ in range(100):
+                hwnd = user32.FindWindowW("LaishiluSettingsWnd", "来时路 · 设置")
+                if hwnd:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(hwnd, "设置窗口创建失败")
+            self.assertEqual(text_of(user32.GetDlgItem(hwnd, ID_LBL_DATA_PATH)),
+                             str(env2.cfg.data_dir))
+            self.assertEqual(text_of(user32.GetDlgItem(hwnd, ID_LBL_ARCHIVE_PATH)),
+                             str(env2.cfg.archive_dir))
+            # 打开数据文件夹
+            user32.SendMessageW(user32.GetDlgItem(hwnd, ID_BTN_OPEN_DATA), 0xF5, 0, 0)
+            time.sleep(0.2)
+            self.assertEqual(opened, [str(env2.cfg.data_dir)])
+            # 更改存档位置
+            user32.SendMessageW(user32.GetDlgItem(hwnd, ID_BTN_CHANGE_ARCHIVE), 0xF5, 0, 0)
+            time.sleep(0.2)
+            self.assertEqual(text_of(user32.GetDlgItem(hwnd, ID_LBL_ARCHIVE_PATH)), new_arch)
+            # 重置数据：确认提示里给出新存档的完整路径；确认后旧记录归档、当前库清空
+            n_before = env2.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
+            self.assertGreater(n_before, 0)
+            user32.SendMessageW(user32.GetDlgItem(hwnd, ID_BTN_RESET), 0xF5, 0, 0)
+            time.sleep(0.4)
+            self.assertEqual(len(prompts), 1)
+            self.assertIn("新的存档", prompts[0])
+            self.assertIn(new_arch, prompts[0])
+            self.assertIn("usage_reset_", prompts[0])
+            self.assertEqual(len(infos), 1)
+            self.assertEqual(env2.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 0)
+            archive_file = dlg.last_archive_path
+            self.assertTrue(archive_file and archive_file.exists())
+            self.assertTrue(str(archive_file).startswith(new_arch))
+            self.assertIn(str(archive_file), infos[0])
+            self.assertEqual(env2.cfg.get("archive_dir"), new_arch)
+            self.assertEqual(Config(env2.dir).archive_dir, Path(new_arch))
+            user32.SendMessageW(user32.GetDlgItem(hwnd, IDOK), 0xF5, 0, 0)
+            th.join(timeout=3)
+            self.assertFalse(th.is_alive())
+        finally:
+            os.startfile = orig_startfile
+            settings_ui._choose_folder = orig_choose
+            settings_ui._msg_yes_no = orig_yesno
+            settings_ui._msg_info = orig_info
+
+        # 4) app.reset_data：暂停采集收尾当前会话 → 归档并清空 → 恢复采集
+        cfg3 = Config(os.path.join(env.dir, "appdata"))
+        app3 = LaishiluApp(cfg3)
+        seed.seed_sample(app3.storage.conn)
+        app3.storage.conn.commit()
+        app3.collector.paused = False
+        p3 = app3.reset_data()
+        self.assertTrue(p3 and p3.exists())
+        self.assertTrue(str(p3).startswith(str(cfg3.archive_dir)))
+        self.assertFalse(app3.collector.paused)
+        self.assertEqual(app3.storage.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 0)
+        app3.shutdown()
+
+
+
 # ================================================================ 报告输出
 FR_META = {
     "test_fr01_autostart": ("FR-01", "开机自启：HKCU Run，pythonw 无窗口，无需管理员"),
@@ -1030,6 +1162,8 @@ FR_META = {
     "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
     "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮、自动刷新、单实例唤起；"
                                            "可拖拽缩放 + 自适应布局 + 抗锯齿；排除自身（角落展示）；独立游戏排行榜"),
+    "test_fr16_settings_data_archive_reset": ("FR-16", "设置界面：显示当前数据位置并可打开文件夹；存档位置可更改；"
+                                                        "重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录"),
 }
 
 
@@ -1039,7 +1173,7 @@ def run_acceptance() -> unittest.TestResult:
     result = runner.run(suite)
     failed = {t.id().split(".")[-1] for t, _ in result.failures + result.errors}
     skipped = {t.id().split(".")[-1] for t, _ in result.skipped}
-    lines = ["# 验收结果（FR-01 ~ FR-15）", "",
+    lines = ["# 验收结果（FR-01 ~ FR-16）", "",
              f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
              f"- Python：{sys.version.split()[0]}",
              f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",

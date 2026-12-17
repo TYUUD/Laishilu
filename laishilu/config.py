@@ -85,6 +85,8 @@ DEFAULT_CONFIG = {
     "backup_retention": 14,
     "backup_gzip": True,
     "archive_enabled": True,
+    # 自定义存档目录（空 = 数据目录下的 archive；可在「设置…」里更改）
+    "archive_dir": "",
     # ---- 识别库 ----
     "catalog_sync_interval_days": 30,
     "catalog_url": "",
@@ -127,7 +129,6 @@ class Config:
         self.path = self.data_dir / "config.json"
         self.values = copy.deepcopy(DEFAULT_CONFIG)
         if load:
-            self.ensure_dirs()
             if self.path.exists():
                 try:
                     user = json.loads(self.path.read_text(encoding="utf-8"))
@@ -137,14 +138,22 @@ class Config:
                     self.values.update(user)
             else:
                 self.save()
+            self.ensure_dirs()
 
     # ---- 目录 ----
     def ensure_dirs(self) -> None:
         for d in (self.data_dir, self.archive_dir, self.reports_dir, self.backups_dir, self.logs_dir):
-            d.mkdir(parents=True, exist_ok=True)
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
 
     @property
     def archive_dir(self) -> Path:
+        """存档目录：默认 <数据目录>/archive；可在设置里改成任意自定义文件夹。"""
+        custom = str(self.values.get("archive_dir") or "").strip()
+        if custom:
+            return Path(custom).expanduser()
         return self.data_dir / "archive"
 
     @property
