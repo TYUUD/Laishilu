@@ -180,6 +180,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 
 ```
 run.py                      入口（源码运行时开机自启指向这里，用 pythonw 启动无黑窗）
+push_to_github.bat          一键推送本仓库到 GitHub（输入用户名即可）
 build.py                    打包脚本：PyInstaller 单文件 exe → release zip + SHA256
 assets/laishilu.ico|png     应用图标
 scripts/make_icon.py        用 Pillow 生成图标（仅打包时使用）
@@ -213,7 +214,9 @@ python build.py                            :: 生成 dist\来时路.exe 和 rele
 
 ## 推到 GitHub
 
-仓库已初始化并打好 `v0.1.0` 标签，只差一个远端：
+仓库已初始化并打好 `v0.1.0` 标签，只差一个远端。**最简单的方式**：先到 GitHub 新建一个名为 `laishilu` 的空仓库（不要勾选 README / .gitignore / license），然后双击项目根目录的 `push_to_github.bat`，按提示输入用户名即可（首次推送会弹出浏览器让你登录 GitHub）。
+
+也可以手动执行：
 
 ```bat
 git remote add origin https://github.com/<你的用户名>/laishilu.git
