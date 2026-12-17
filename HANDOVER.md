@@ -325,3 +325,18 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - Release：`v0.1.0 · 来时路首个公开版本 / First public release`（id `486814994`），附件 `Laishilu-v0.1.0-win64.zip`（15,568,720 字节，SHA256 `1ded78ec…`）与 `SHA256SUMS.txt`；仓库 description 中英双语、topics 9 个（windows/python/sqlite/time-tracker/usage-tracker/productivity/annual-report/desktop-app/local-first）。
 - 坑：GitHub 上传附件会丢掉中文文件名（`来时路-v0.1.0-win64.zip` 变成 `-v0.1.0-win64.zip`）→ `build.py` 发布包改名 `Laishilu-v<版本>-win64.zip`、内层目录 `Laishilu-v<版本>`，文档同步替换；发布包 zip 不再依赖中文名。
 - 文档：README「推到 GitHub」改为已上线地址 + 发新版本步骤；推送后工作区改动都要同步到 `D:\Laishilu\src`（用户可能切到该目录当工作区）。
+
+---
+
+## 20. 2026-12-18 02:20 公开仓库脱敏（本机用户名 / 路径 / 提交身份）
+
+**起因**：公开仓库自查时发现 `LICENSE` 版权署名、`HANDOVER.md` 里的本机路径（含系统用户名）、`scripts/make_fonts.py` 示例路径，以及全部历史提交的作者名/邮箱都用了本机用户名。同时再次确认**没有**任何密码、Token、数据库、`config.json`、日志或 `.workbuddy/` 被跟踪（`.gitignore` 覆盖 `*.db`、`*.log`、`.workbuddy/` 等）；GitHub 凭据只存在 Windows 凭据管理器里。
+
+**处理**：
+- `LICENSE` 版权人改为 GitHub 用户名 `TYUUD`；
+- `HANDOVER.md` 中本机用户目录统一替换为 `%USERPROFILE%`，删除对旧 git 用户名的提及；`scripts/make_fonts.py` 示例路径改为 `<字体所在目录>/...`；
+- 用 `git filter-branch --tree-filter + --env-filter` 重写全部历史提交：文本做同样替换，作者/提交者统一改为 `TYUUD <TYUUD@users.noreply.github.com>`；
+- `git push --force` 更新 `main` 与 `v0.1.0` 标签；重写前已 `git clone --mirror` 备份到 `D:\Laishilu\_backup_git_before_scrub.git`（仅本机，未上传）；
+- 仓库级与全局 git config 的 `user.name` / `user.email` 改为 `TYUUD` / `TYUUD@users.noreply.github.com`，避免以后提交再带上本机用户名。
+
+**注意**：GitHub 服务端回收前，旧提交对象（旧 SHA）理论上仍可能按旧 SHA 直接访问，但已没有任何分支、标签或页面链接指向它们；若非常在意，可在 GitHub 支持申请 GC。今后新提交均已使用 `TYUUD` 身份。
