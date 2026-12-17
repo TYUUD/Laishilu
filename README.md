@@ -11,9 +11,18 @@
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
-> 这是「来时路」的第一个公开版本 v0.1.0。自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。设置里可以查看数据位置、更改存档位置、一键重置并开一份新存档。
+<p align="center"><b>简体中文</b> | <a href="README.en.md">English</a></p>
+
+> **关于本项目 / About this project**
+>
+> **中文**：这是「来时路」的第一个公开版本 v0.1.0。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
+>
+> **English**: This is the first public release (v0.1.0) of Laishilu. The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+
+> 自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。设置里可以查看数据位置、更改存档位置、一键重置并开一份新存档。
 
 ## 它能做什么
 
@@ -236,6 +245,9 @@ build.py                    打包脚本：PyInstaller 单文件 exe → release
 assets/laishilu.ico|png     应用图标（dashboard.png 主界面截图；prompt.png / settings.png 为自启弹窗与设置页截图）
 scripts/make_icon.py        用 Pillow 生成图标（仅打包时使用）
 scripts/make_fonts.py       生成内置思源黑体子集（仅维护字体时使用，需要 fonttools）
+scripts/make_shortcut.py    用 Shell COM（ctypes）生成 Windows 桌面快捷方式 .lnk
+README.en.md                英文说明文档（English documentation）
+LICENSE                     MIT 许可证
 laishilu/
   config.py                 默认配置、数据目录与可自定义存档目录、config.json 读写
   schema.sql / db.py        表结构、连接、meta 辅助
@@ -286,3 +298,9 @@ git push origin v0.1.0
 ## 版本记录
 
 见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可
+
+- 代码以 [MIT License](LICENSE) 开源。
+- 内置字体 **Laishilu Sans** 是思源黑体（Source Han Sans / Noto Sans CJK）的子集，遵循 [SIL Open Font License 1.1](laishilu/fonts/OFL.txt)。
+- 英文文档见 [README.en.md](README.en.md)。
