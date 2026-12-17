@@ -1,6 +1,6 @@
 """tray：Windows 托盘图标 + 右键菜单（纯 ctypes Win32，无第三方库）。
 
-菜单：暂停采集 / 恢复采集、打开年度报告、打开数据目录、退出。
+菜单：暂停采集 / 恢复采集、打开年度报告、打开数据目录、设置…、退出。
 左键双击：打开年度报告。
 """
 from __future__ import annotations
@@ -33,6 +33,7 @@ ID_PAUSE = 1
 ID_OPEN_REPORT = 2
 ID_OPEN_DIR = 3
 ID_EXIT = 4
+ID_SETTINGS = 5
 
 IS_WINDOWS = __import__("sys").platform == "win32"
 
@@ -104,7 +105,7 @@ if IS_WINDOWS:
 
     class TrayApp:
         """托盘窗口。controller 需实现：is_paused 属性、pause()、resume()、open_report()、
-        open_data_dir()、shutdown()。"""
+        open_data_dir()、open_settings()、shutdown()。"""
 
         CLASS_NAME = "LaishiluTrayWnd"
 
@@ -205,6 +206,7 @@ if IS_WINDOWS:
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, ID_OPEN_REPORT, "打开年度报告")
             user32.AppendMenuW(menu, MF_STRING, ID_OPEN_DIR, "打开数据目录")
+            user32.AppendMenuW(menu, MF_STRING, ID_SETTINGS, "设置…")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "退出")
             pt = wt.POINT()
@@ -226,9 +228,17 @@ if IS_WINDOWS:
                 self._on_open_report()
             elif cmd == ID_OPEN_DIR:
                 self.controller.open_data_dir()
+            elif cmd == ID_SETTINGS:
+                self._on_open_settings()
             elif cmd == ID_EXIT:
                 self.controller.shutdown()
                 user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)
+
+        def _on_open_settings(self) -> None:
+            try:
+                self.controller.open_settings()
+            except Exception:  # noqa: BLE001
+                log.exception("open settings failed")
 
         def _on_open_report(self) -> None:
             try:

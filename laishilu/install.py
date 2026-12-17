@@ -4,6 +4,9 @@
   python -m laishilu.install            注册开机自启
   python -m laishilu.install --status   查看是否已注册
   python -m laishilu.install --uninstall 取消开机自启
+
+说明：程序启动时不会自动注册开机自启；首次运行会弹窗询问（默认「否」），
+之后由托盘右键「设置…」里的开关控制，本模块只负责读写 HKCU Run 与生成命令。
 """
 from __future__ import annotations
 
@@ -63,22 +66,6 @@ class Autostart:
                 return str(value)
         except FileNotFoundError:
             return None
-
-
-def ensure_installed(log=None) -> str | None:
-    """打包版启动时调用：若自启未指向当前 exe 则自动注册（只写 HKCU，无需管理员）。"""
-    try:
-        auto = Autostart()
-        cmd = build_command()
-        if auto.status() != cmd:
-            auto.install(cmd)
-            if log is not None:
-                log.info("autostart registered: %s", cmd)
-        return cmd
-    except Exception:  # noqa: BLE001
-        if log is not None:
-            log.exception("autostart registration failed")
-        return None
 
 
 def main(argv: list[str] | None = None) -> int:

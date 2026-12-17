@@ -1,4 +1,4 @@
-"""T8 验收脚本：逐条跑 FR-01 ~ FR-13。
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-14。
 
 运行：python tests/acceptance.py
 结果写入项目根目录 acceptance_report.md。
@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import ctypes
 import gzip
 import json
 import os
@@ -538,7 +539,8 @@ class AcceptanceTests(unittest.TestCase):
             app.shutdown()
 
         # 托盘：真实创建隐藏窗口 + 托盘图标，投递菜单命令验证动作路由
-        from laishilu.tray import (ID_EXIT, ID_OPEN_DIR, ID_OPEN_REPORT, ID_PAUSE, WM_COMMAND, TrayApp, user32)
+        from laishilu.tray import (ID_EXIT, ID_OPEN_DIR, ID_OPEN_REPORT, ID_PAUSE, ID_SETTINGS,
+                                   WM_COMMAND, TrayApp, user32)
 
         class FakeController:
             def __init__(self):
@@ -557,6 +559,9 @@ class AcceptanceTests(unittest.TestCase):
             def open_data_dir(self):
                 self.calls.append("open_dir")
 
+            def open_settings(self):
+                self.calls.append("open_settings")
+
             def shutdown(self):
                 self.calls.append("shutdown")
 
@@ -570,12 +575,84 @@ class AcceptanceTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(tray.hwnd, "托盘窗口创建失败")
         self.assertTrue(tray._icon_added, "托盘图标添加失败")
-        for cmd in (ID_PAUSE, ID_PAUSE, ID_OPEN_REPORT, ID_OPEN_DIR, ID_EXIT):
+        for cmd in (ID_PAUSE, ID_PAUSE, ID_OPEN_REPORT, ID_OPEN_DIR, ID_SETTINGS, ID_EXIT):
             user32.PostMessageW(tray.hwnd, WM_COMMAND, cmd, 0)
             time.sleep(0.15)
         th.join(timeout=3)
         self.assertFalse(th.is_alive(), "托盘消息循环未退出")
-        self.assertEqual(ctl.calls, ["pause", "resume", "open_report", "open_dir", "shutdown"])
+        self.assertEqual(ctl.calls, ["pause", "resume", "open_report", "open_dir", "open_settings", "shutdown"])
+
+
+    # ---------------------------------------------------------- FR-14
+    def test_fr14_autostart_prompt_and_settings(self):
+        from laishilu import settings_ui
+        from laishilu.settings_ui import (HINT_OFF, HINT_ON, ID_CHECK_AUTOSTART, ID_LBL_HINT,
+                                          IDOK, SettingsDialog, user32)
+
+        # 1) 不再全自动注册；首次启动只询问一次，且默认按钮为「否」
+        app_src = (ROOT / "laishilu" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("maybe_prompt_autostart", app_src)
+        self.assertNotIn("ensure_installed", app_src)
+        ui_src = (ROOT / "laishilu" / "settings_ui.py").read_text(encoding="utf-8")
+        self.assertIn("MB_YESNO", ui_src)
+        self.assertIn("MB_DEFBUTTON2", ui_src)
+
+        # 2) 首次询问：选「是」→ 注册；不重复询问
+        env = make_env()
+        backend: dict = {}
+        asked: list[str] = []
+        orig_prompt, orig_build = settings_ui.prompt_autostart, settings_ui.build_command
+        settings_ui.prompt_autostart = lambda: (asked.append("ask") or True)
+        settings_ui.build_command = lambda *a, **k: '"C:/fake/来时路.exe"'
+        try:
+            auto = Autostart(backend=backend)
+            self.assertTrue(settings_ui.maybe_prompt_autostart(env.st, autostart=auto))
+            self.assertEqual(asked, ["ask"])
+            self.assertEqual(backend.get("Laishilu"), '"C:/fake/来时路.exe"')
+            self.assertEqual(env.st.get_meta("autostart_prompted"), "1")
+            self.assertIsNone(settings_ui.maybe_prompt_autostart(env.st, autostart=auto))
+            self.assertEqual(asked, ["ask"], "已询问过不应再次弹窗")
+
+            # 3) 首次询问：选「否」→ 不注册（并且清掉任何旧项）
+            env2 = make_env()
+            backend2: dict = {"Laishilu": "old"}
+            settings_ui.prompt_autostart = lambda: False
+            self.assertFalse(settings_ui.maybe_prompt_autostart(env2.st, autostart=Autostart(backend=backend2)))
+            self.assertNotIn("Laishilu", backend2)
+            self.assertEqual(env2.st.get_meta("autostart_prompted"), "1")
+
+            # 4) 设置窗口：真实创建窗口，勾选/取消切换提示文字，保存写回设置
+            def text_of(h):
+                buf = ctypes.create_unicode_buffer(2048)
+                user32.GetWindowTextW(h, buf, 2048)
+                return buf.value
+
+            backend3: dict = {}
+            dlg = SettingsDialog(storage=env2.st, autostart=Autostart(backend=backend3))
+            th = threading.Thread(target=dlg.show, daemon=True)
+            th.start()
+            hwnd = None
+            for _ in range(100):
+                hwnd = user32.FindWindowW("LaishiluSettingsWnd", "来时路 · 设置")
+                if hwnd:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(hwnd, "设置窗口创建失败")
+            chk = user32.GetDlgItem(hwnd, ID_CHECK_AUTOSTART)
+            hint = user32.GetDlgItem(hwnd, ID_LBL_HINT)
+            self.assertEqual(user32.SendMessageW(chk, 0xF0, 0, 0), 0)  # 初始未勾选
+            self.assertEqual(text_of(hint), HINT_OFF)
+            user32.SendMessageW(chk, 0xF5, 0, 0)  # BM_CLICK
+            time.sleep(0.2)
+            self.assertEqual(user32.SendMessageW(chk, 0xF0, 0, 0), 1)
+            self.assertEqual(text_of(hint), HINT_ON)
+            user32.SendMessageW(user32.GetDlgItem(hwnd, IDOK), 0xF5, 0, 0)
+            th.join(timeout=3)
+            self.assertFalse(th.is_alive())
+            self.assertTrue(dlg.result)
+            self.assertEqual(backend3.get("Laishilu"), '"C:/fake/来时路.exe"')
+        finally:
+            settings_ui.prompt_autostart, settings_ui.build_command = orig_prompt, orig_build
 
     # ---------------------------------------------------------- FR-12
     def test_fr12_compliance(self):
@@ -704,6 +781,7 @@ FR_META = {
     "test_fr11_tray_and_pause": ("FR-11", "托盘：暂停/恢复不落库，打开报告/数据目录，退出"),
     "test_fr12_compliance": ("FR-12", "红线：仅标准库、无保存弹窗、无管理员、无改系统时间"),
     "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
+    "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
 }
 
 
@@ -713,7 +791,7 @@ def run_acceptance() -> unittest.TestResult:
     result = runner.run(suite)
     failed = {t.id().split(".")[-1] for t, _ in result.failures + result.errors}
     skipped = {t.id().split(".")[-1] for t, _ in result.skipped}
-    lines = ["# 验收结果（FR-01 ~ FR-13）", "",
+    lines = ["# 验收结果（FR-01 ~ FR-14）", "",
              f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
              f"- Python：{sys.version.split()[0]}",
              f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",

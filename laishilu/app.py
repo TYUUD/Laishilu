@@ -116,6 +116,11 @@ class LaishiluApp:
         except Exception:  # noqa: BLE001
             log.exception("failed to open data dir")
 
+    def open_settings(self) -> None:
+        """打开设置窗口（开机自启开关 + 提示）。"""
+        from .settings_ui import SettingsDialog
+        SettingsDialog(self.storage).show()
+
     # ------------------------------------------------------------ 生命周期
     def start(self) -> None:
         if self._started:
@@ -226,12 +231,11 @@ def main(argv: list[str] | None = None) -> int:
             log.info("another Laishilu instance is already running, exit")
             return 0
 
-    if getattr(sys, "frozen", False) and not args.no_tray:
-        # 打包版：开机自启指向 exe 自己（首次运行自动注册；已注册但路径变化时自动更新）
-        from .install import ensure_installed
-        ensure_installed(log)
-
     app = LaishiluApp(config)
+    if not args.no_tray:
+        # 首次启动先询问是否开启开机自启（默认按钮为「否」），绝不自动开启；之后可在托盘「设置…」修改
+        from .settings_ui import maybe_prompt_autostart
+        maybe_prompt_autostart(app.storage)
     app.start()
     try:
         if args.no_tray:

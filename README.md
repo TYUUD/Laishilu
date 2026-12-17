@@ -25,24 +25,38 @@
 - **年度总结自动生成**：12/31 00:00 生成截至 12/30 的预览版，次年 1/1 00:05 生成全年完整版；到点没开机则下次启动自动补生成；**已有报告绝不覆盖**。
 - **自动归档与备份**：跨年首次运行自动生成只读整库快照 `archive/usage_YYYY.db`；每天自动 gzip 备份 `usage.db`，保留最近 14 份。
 - **识别库每 30 天在线同步**：下载公开目录、回填历史未识别记录；可选上传去重后的未知进程名（请求体只有进程名）。
+- **开机自启先询问，绝不偷偷开启**：首次启动弹出提示说明会开机启动，询问「是 / 否」，**默认高亮「否」**；托盘右键「设置…」里可随时开关并查看对应说明。
 
 ## 快速开始
 
 ### 方式一：直接用打包好的 exe（推荐）
 
-1. 下载 Release 里的 `来时路-v0.1.0-win64.zip` 并解压；
-2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口，托盘出现「来时路」图标即开始记录；
-3. **首次运行会自动注册开机自启**（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）。把 exe 放到固定目录（例如 `%LOCALAPPDATA%\Programs\Laishilu\`）再运行，之后移动 exe 需要重新运行一次。
+1. 下载 Release 里的 `来时路-v0.1.0-win64.zip` 并解压，把 exe 放到固定目录（例如 `%LOCALAPPDATA%\Programs\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
+2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口；
+3. **首次运行会弹出提示**：说明「随 Windows 开机自动启动」的含义并询问是 / 否，**默认按钮是「否」（高亮）**，直接回车不会误开。选「是」才写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）；选「否」则什么都不改，下次启动不再重复询问；
+4. 之后在托盘图标右键 →「设置…」里随时可以修改（见下图）。
 
-托盘图标：左键点击 / 双击打开最新年度报告；右键菜单可「暂停采集 / 恢复采集」「打开年度报告」「打开数据目录」「退出」。
+托盘图标：左键点击 / 双击打开最新年度报告；右键菜单可「暂停采集 / 恢复采集」「打开年度报告」「打开数据目录」「设置…」「退出」。
 
-打包版命令行开关（窗口程序无控制台输出，但会生效）：
+首次启动的询问弹窗（默认按钮是「否」，带蓝色高亮边框）：
+
+<p align="center">
+  <img src="assets/prompt.png" alt="首次启动询问" width="420">
+</p>
+
+<p align="center">
+  <img src="assets/settings.png" alt="设置界面" width="420">
+</p>
+
+设置界面只有「开机自动启动」一个开关：勾选后保存即注册开机自启，取消勾选保存即移除；下方提示文字会跟着勾选状态变化，说明开启/关闭后的具体行为（只写当前用户启动项、不需要管理员权限、不上传数据、关闭后已记录数据不受影响）。
+
+打包版命令行开关（窗口程序无控制台输出，但会生效；正常使用不需要它们，开机自启请在弹窗或「设置…」里操作）：
 
 ```bat
-来时路.exe --install-autostart      :: 注册开机自启（指向当前 exe）
-来时路.exe --uninstall-autostart    :: 取消开机自启
+来时路.exe --install-autostart      :: 手动注册开机自启（指向当前 exe）
+来时路.exe --uninstall-autostart    :: 手动取消开机自启
 来时路.exe --autostart-status       :: 查看自启状态
-来时路.exe --tick-once              :: 采集一次 + 调度一次后退出（调试）
+来时路.exe --tick-once              :: 采集一次 + 调度一次后退出（调试，不弹询问）
 来时路.exe --data-dir D:\LaishiluData  :: 指定数据目录
 ```
 
@@ -67,7 +81,7 @@ python -m laishilu.install
 python -m laishilu.install --status
 python -m laishilu.install --uninstall
 
-:: 跑验收（FR-01 ~ FR-13）
+:: 跑验收（FR-01 ~ FR-14）
 python tests/acceptance.py
 ```
 
@@ -159,12 +173,13 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 
 - 不上传窗口标题、使用时长、使用记录；仅向配置的 `lookup_url` 上传去重后的未知进程名。
 - 不弹保存对话框、不修改 Windows 系统时间、不申请管理员权限（只写 HKCU Run）。
+- **不会自动开启开机自启**：首次启动只询问（默认「否」），选「是」才注册。
 - 不覆盖已有年度报告 / 已有归档。
 - 运行时只用 Python 标准库，无第三方运行时依赖。
 
 ## 验收
 
-`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-13，结果见 [acceptance_report.md](acceptance_report.md)。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘用例会真实创建隐藏窗口与托盘图标后立即退出。
+`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-14，结果见 [acceptance_report.md](acceptance_report.md)。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与设置窗口用例会真实创建窗口后立即关闭。
 
 | 编号 | 验收项 | 编号 | 验收项 |
 |---|---|---|---|
@@ -174,7 +189,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 | FR-04 | 空闲 5 分钟不计活跃 | FR-11 | 托盘暂停 / 恢复 / 打开报告 / 退出 |
 | FR-05 | 锁屏 / 睡眠不记录 | FR-12 | 硬性限制静态检查 |
 | FR-06 | 游戏前后台与平台识别 | FR-13 | 识别库自动同步与回填 |
-| FR-07 | 每日自动备份与轮转 | | |
+| FR-07 | 每日自动备份与轮转 | FR-14 | 首次弹窗询问开机自启（默认「否」）+ 设置界面开关与提示 |
 
 ## 目录结构
 
@@ -182,7 +197,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 run.py                      入口（源码运行时开机自启指向这里，用 pythonw 启动无黑窗）
 push_to_github.bat          一键推送本仓库到 GitHub（输入用户名即可）
 build.py                    打包脚本：PyInstaller 单文件 exe → release zip + SHA256
-assets/laishilu.ico|png     应用图标
+assets/laishilu.ico|png     应用图标（settings*.png 为设置界面截图）
 scripts/make_icon.py        用 Pillow 生成图标（仅打包时使用）
 laishilu/
   config.py                 默认配置、数据目录、config.json 读写
@@ -195,10 +210,11 @@ laishilu/
   scheduler.py              每日备份、跨年归档、12/31 预览、1/1 完整版、补生成、不覆盖
   report.py                 SQL 聚合 + 单文件 HTML（内嵌 CSS/SVG，无外链）
   tray.py                   托盘图标与右键菜单（ctypes Win32）
+  settings_ui.py            首次启动开机自启询问弹窗 + 设置窗口（ctypes Win32）
   app.py                    服务组装 + 命令行入口
   install.py                开机自启注册/注销（HKCU Run）
   seed.py                   示例假数据 + 整年演示数据生成器
-tests/acceptance.py         FR-01 ~ FR-13 验收脚本
+tests/acceptance.py         FR-01 ~ FR-14 验收脚本
 acceptance_report.md        最近一次验收结果
 demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 ```
