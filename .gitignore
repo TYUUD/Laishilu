@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 打包产物
+build/
+dist/
+*.spec
+release/
+
+# 运行时产物
+*.db
+*.db-wal
+*.db-shm
+*.log
+exe_test_dir.txt
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# WorkBuddy 工作区数据
+.workbuddy/

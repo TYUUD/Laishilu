@@ -1,0 +1,228 @@
+<p align="center">
+  <img src="assets/laishilu.png" alt="来时路" width="112">
+</p>
+
+<h1 align="center">来时路</h1>
+
+<p align="center">记录你走过的每一步 —— Windows 电脑使用习惯记录与年度总结</p>
+
+<p align="center">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.1.0-2c5364">
+  <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
+  <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
+  <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
+</p>
+
+> 这是「来时路」的第一个公开版本 v0.1.0。开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。
+
+## 它能做什么
+
+- **记录软件使用时长**：前台窗口轮询（默认 5 秒），记下每个软件用了多久、开了多少次、分到哪类（办公 / 学习 / 浏览 / 通讯 / 影音娱乐 / 游戏 / 其他）。
+- **只统计你认识的软件**：系统壳组件、输入法、锁屏、后台服务默认不统计；UWP 应用还原成真实名称；文件资源管理器只算文件夹窗口。
+- **游戏识别**：前台游戏按「`games.json` → 识别目录 → Steam/Epic 本地清单 → 内置名单 → 安装路径」识别游戏名和平台（Steam / Epic / WeGame / GOG / Xbox / Ubisoft / EA / 独立），并额外记录游戏**后台运行时长**。
+- **空闲 / 锁屏 / 睡眠不计活跃**：空闲超过 5 分钟（可配）的时段记入 `idle_sec`，锁屏和睡眠不产生活跃时长。
+- **联网校时**：启动时和每 24 小时按 NTP → HTTPS → 本机时钟顺序校准时间基准（只校准本工具，不改 Windows 系统时间），结果写入 `sync_log`。
+- **年度总结自动生成**：12/31 00:00 生成截至 12/30 的预览版，次年 1/1 00:05 生成全年完整版；到点没开机则下次启动自动补生成；**已有报告绝不覆盖**。
+- **自动归档与备份**：跨年首次运行自动生成只读整库快照 `archive/usage_YYYY.db`；每天自动 gzip 备份 `usage.db`，保留最近 14 份。
+- **识别库每 30 天在线同步**：下载公开目录、回填历史未识别记录；可选上传去重后的未知进程名（请求体只有进程名）。
+
+## 快速开始
+
+### 方式一：直接用打包好的 exe（推荐）
+
+1. 下载 Release 里的 `来时路-v0.1.0-win64.zip` 并解压；
+2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口，托盘出现「来时路」图标即开始记录；
+3. **首次运行会自动注册开机自启**（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）。把 exe 放到固定目录（例如 `%LOCALAPPDATA%\Programs\Laishilu\`）再运行，之后移动 exe 需要重新运行一次。
+
+托盘图标：左键点击 / 双击打开最新年度报告；右键菜单可「暂停采集 / 恢复采集」「打开年度报告」「打开数据目录」「退出」。
+
+打包版命令行开关（窗口程序无控制台输出，但会生效）：
+
+```bat
+来时路.exe --install-autostart      :: 注册开机自启（指向当前 exe）
+来时路.exe --uninstall-autostart    :: 取消开机自启
+来时路.exe --autostart-status       :: 查看自启状态
+来时路.exe --tick-once              :: 采集一次 + 调度一次后退出（调试）
+来时路.exe --data-dir D:\LaishiluData  :: 指定数据目录
+```
+
+> 首次运行 SmartScreen 可能提示“未知发布者”，选择「更多信息 → 仍要运行」即可（exe 未做代码签名）。
+
+### 方式二：从源码运行
+
+需要 Python 3.11+（仅标准库，无需 `pip install` 任何运行时依赖）。
+
+```bat
+:: 正常启动（托盘常驻，无控制台窗口）
+pythonw run.py
+
+:: 调试：前台运行，Ctrl+C 退出
+python run.py --no-tray
+
+:: 调试：采集一次 + 执行一次调度后退出
+python run.py --tick-once
+
+:: 注册 / 查看 / 取消开机自启
+python -m laishilu.install
+python -m laishilu.install --status
+python -m laishilu.install --uninstall
+
+:: 跑验收（FR-01 ~ FR-13）
+python tests/acceptance.py
+```
+
+## 数据目录
+
+默认 `%LOCALAPPDATA%\Laishilu\`（从旧代号 `UsageTracker` 目录升级时首次运行会自动复制迁移）。可用 `--data-dir D:\LaishiluData` 或环境变量 `LAISHILU_DATA_DIR` 改到别的盘。
+
+```
+usage.db          主库（持续写入，WAL 模式）
+config.json       配置（缺失键自动用默认值）
+games.json        自定义游戏映射（可选，自己新建）
+archive/          usage_2026.db … 每年初自动生成的只读归档快照
+reports/          年度总结_2026_截至12-30.html、年度总结_2026.html …
+backups/          usage-YYYY-MM-DD.db.gz 每日备份（默认保留 14 份）
+logs/             laishilu.log 滚动日志（5 × 1MB）
+```
+
+占用空间参考：数据库约 10–30MB/年，每日备份约 100MB 上下，年度归档每年一份（累计整库），HTML 报告每份不到 300KB；第一年合计约 100–200MB。机械硬盘完全够用：会话先内存累积，每 30 秒（可配）合并写一次，磁盘几乎一直空闲。
+
+## 采集规则
+
+- 每 5 秒（可配）看一次前台窗口，记录 `app_name / process_name / pid / window_title / start_ts / end_ts / duration_sec / idle_sec / category / game_name`。
+- **会话身份不含窗口标题**：同一进程同一应用内标题变化（视频进度、未读数）只更新标题，不拆会话。
+- **空闲**：`GetLastInputInfo` 超过 300 秒（可配）判定空闲，空闲时段记入 `idle_sec`，不计入 `duration_sec`；恢复输入后开新会话。
+- **锁屏 / 睡眠**：锁屏（`OpenInputDesktop` 失败）与睡眠（tick 间隔异常跳变）不产生活跃时长，醒来后开新会话。
+- **只统计看得懂的软件**：系统壳组件（搜索、开始菜单、输入法、锁屏、任务栏等）在排除名单；`C:\Windows\` 下的进程默认不统计，仅放行记事本/计算器/画图/终端等用户主动打开的工具；UWP 应用（设置、计算器、照片等）会被还原成真实应用名；文件资源管理器只算文件夹窗口，不算桌面停留。
+- **游戏**：前台游戏按「`games.json` → 识别目录 → Steam/Epic 本地清单 → 内置名单 → 安装路径（`steamapps\common`、`WeGameApps` 等）」识别游戏名和平台；同时每 10 秒扫描进程，`game_runs` 表额外记录游戏**后台运行时长**（挂机、加载、启动器），前台游玩时长仍以 `usage_events` 为准。Steam/Epic/WeGame 等启动器本身算软件不算游戏。
+- **精度**：会话结束时间取「检测到切换/空闲/锁屏的那个 tick」，误差 ≤ 1 个轮询周期（默认 5 秒）。首次校时若时钟有跳变，正在进行的会话会被截断/顺延，最多差一个偏移量，之后自愈。
+
+## 年度报告与归档
+
+| 时点（本地时区） | 动作 | 文件 |
+|---|---|---|
+| 每天 | 备份 `usage.db`（gzip），保留最近 14 份 | `backups/usage-YYYY-MM-DD.db.gz` |
+| 12/31 00:00 | 生成预览版，统计 1/1–12/30 | `reports/年度总结_2026_截至12-30.html` |
+| 次年 1/1 00:05 | 生成完整版，统计全年（含 12/31） | `reports/年度总结_2026.html` |
+| 跨年首次运行 | 用 SQLite backup API 生成整库冻结快照并设只读 | `archive/usage_2026.db` |
+
+- 到点时没开机 → 下次启动自动**补生成**（归档、预览、完整版都会补）。
+- **绝不覆盖已有报告**：目标文件已存在则跳过；手动重复生成时另存为 `..._重生成_YYYYMMDD-HHMMSS.html`。
+- 报告单文件、内嵌 CSS/SVG、无脚本、无外链，离线可看；默认只展示应用名，不展示窗口标题。
+
+报告内容：年度活跃时长 / 活跃天数 / 使用过的软件数 / 玩游戏时长 / 空闲时长 / 会话数、月度趋势、分类占比、每小时活跃分布、星期分布、软件 Top 15、游戏榜（前台游玩、后台运行、平台、启动次数）、未识别清单。样例见 [demo/年度总结_2026_演示.html](demo/年度总结_2026_演示.html)。
+
+## 配置（config.json 常用项）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `poll_interval_sec` | 5 | 前台轮询间隔 |
+| `flush_interval_sec` | 30 | 进行中会话/游戏运行的落库刷新间隔 |
+| `idle_threshold_sec` | 300 | 空闲阈值 |
+| `game_scan_enabled` / `game_scan_interval_sec` | true / 10 | 后台游戏进程扫描 |
+| `exclude_processes` | 系统壳组件列表 | 追加不统计的进程名（小写） |
+| `allowed_system_tools` | 记事本/计算器/终端等 | `C:\Windows\` 下放行的工具 |
+| `extra_exclude_path_contains` | [] | 路径包含这些片段的进程不统计 |
+| `backup_retention` / `backup_gzip` | 14 / true | 备份保留份数 / 压缩 |
+| `timesync_interval_hours` | 24 | 校时间隔 |
+| `ntp_servers` / `https_time_urls` | 阿里 NTP、Windows NTP、pool；百度、腾讯 | 校时源 |
+| `catalog_sync_interval_days` | 30 | 识别库在线同步间隔 |
+| `catalog_url` | "" | 公开识别目录 JSON 地址（只下载，不带本机数据） |
+| `lookup_url` | "" | 上传未知进程名并取回识别结果的接口地址（留空则不上传） |
+| `log_level` | INFO | 日志级别 |
+
+## 自定义游戏（games.json）
+
+```json
+{
+  "MyGame.exe": "我的游戏",
+  "OtherGame.exe": { "name": "另一个游戏", "platform": "Steam" }
+}
+```
+
+键是进程名（不区分大小写），值是游戏名或 `{name, platform}`。保存后重启程序生效；不想重启可直接写进 `catalog_entries` 或等识别库同步回填。
+
+## 识别库在线同步（隐私说明）
+
+每 30 天（`catalog_sync_interval_days`）在启动时执行一次，断网/超时/报错一律静默跳过并记 `sync_log`，不阻塞启动：
+
+1. **下载目录**（`catalog_url`）：`GET` 返回 JSON，例如
+   `{"entries": {"mysterytool.exe": {"name": "神秘工具", "category": "work"}}}`，合并进 `catalog_entries`。
+2. **上传未知进程名**（`lookup_url`，可选）：从历史 `usage_events` 里取出 `app_name == process_name` 的未识别记录，去重后 `POST`：
+   `{"client": "Laishilu/0.1", "processes": ["MysteryTool.exe"]}`
+   响应格式同目录（`{"results": {...}}` / `{"entries": {...}}` / 扁平字典均可）。**请求体只有进程名**，不含窗口标题、使用时长、路径或任何使用记录。
+3. **回填历史**：同步成功后把历史记录里原来的 `xxx.exe` 更新为正确软件名/游戏名/分类。
+
+> 说明：目前没有现成的公共网站提供「上传进程名→返回软件名」的免费接口，`lookup_url` 默认留空，即只下载不上传；填入你自己的接口地址后才会真正上传。真正覆盖大多数识别的是本地能力：exe 版本信息、Steam/Epic 本地清单、内置名单。
+
+## 红线（验收 FR-12 静态扫描保证）
+
+- 不上传窗口标题、使用时长、使用记录；仅向配置的 `lookup_url` 上传去重后的未知进程名。
+- 不弹保存对话框、不修改 Windows 系统时间、不申请管理员权限（只写 HKCU Run）。
+- 不覆盖已有年度报告 / 已有归档。
+- 运行时只用 Python 标准库，无第三方运行时依赖。
+
+## 验收
+
+`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-13，结果见 [acceptance_report.md](acceptance_report.md)。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘用例会真实创建隐藏窗口与托盘图标后立即退出。
+
+| 编号 | 验收项 | 编号 | 验收项 |
+|---|---|---|---|
+| FR-01 | 开机自启（HKCU Run，无管理员） | FR-08 | 跨年自动归档快照 |
+| FR-02 | 联网校时与回退 | FR-09 | 跨年生成 / 补生成 / 不覆盖 |
+| FR-03 | 前台窗口 10 秒内落库 | FR-10 | 报告指标与 SQL 聚合一致 |
+| FR-04 | 空闲 5 分钟不计活跃 | FR-11 | 托盘暂停 / 恢复 / 打开报告 / 退出 |
+| FR-05 | 锁屏 / 睡眠不记录 | FR-12 | 硬性限制静态检查 |
+| FR-06 | 游戏前后台与平台识别 | FR-13 | 识别库自动同步与回填 |
+| FR-07 | 每日自动备份与轮转 | | |
+
+## 目录结构
+
+```
+run.py                      入口（源码运行时开机自启指向这里，用 pythonw 启动无黑窗）
+build.py                    打包脚本：PyInstaller 单文件 exe → release zip + SHA256
+assets/laishilu.ico|png     应用图标
+scripts/make_icon.py        用 Pillow 生成图标（仅打包时使用）
+laishilu/
+  config.py                 默认配置、数据目录、config.json 读写
+  schema.sql / db.py        表结构、连接、meta 辅助
+  timesync.py               NTP → HTTPS → 本机时钟回退（只校准本工具时间基准，不改系统时间）
+  win32.py                  前台窗口 / 空闲 / 锁屏 / 进程列表 / exe 版本信息（ctypes）
+  catalog.py                识别库：内置名单 + games.json + 平台清单 + 版本信息 + 30 天在线同步
+  collector.py              前台会话状态机 + 空闲/锁屏/睡眠 + 后台游戏运行扫描
+  storage.py                事件写入、每日 gzip 备份 + 轮转、年度只读归档快照
+  scheduler.py              每日备份、跨年归档、12/31 预览、1/1 完整版、补生成、不覆盖
+  report.py                 SQL 聚合 + 单文件 HTML（内嵌 CSS/SVG，无外链）
+  tray.py                   托盘图标与右键菜单（ctypes Win32）
+  app.py                    服务组装 + 命令行入口
+  install.py                开机自启注册/注销（HKCU Run）
+  seed.py                   示例假数据 + 整年演示数据生成器
+tests/acceptance.py         FR-01 ~ FR-13 验收脚本
+acceptance_report.md        最近一次验收结果
+demo/年度总结_2026_演示.html  用演示数据生成的报告样例
+```
+
+## 自己打包
+
+```bat
+python -m pip install pyinstaller pillow   :: 仅打包时需要
+python build.py                            :: 生成 dist\来时路.exe 和 release\来时路-v0.1.0-win64.zip
+```
+
+`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.1.0），并生成 `release/SHA256SUMS.txt`。
+
+## 推到 GitHub
+
+仓库已初始化并打好 `v0.1.0` 标签，只差一个远端：
+
+```bat
+git remote add origin https://github.com/<你的用户名>/laishilu.git
+git push -u origin main
+git push origin v0.1.0
+```
+
+然后在 GitHub 仓库页面 **Releases → Draft a new release**，选择标签 `v0.1.0`，把 `release/来时路-v0.1.0-win64.zip` 和 `release/SHA256SUMS.txt` 作为附件上传即可。
+
+## 版本记录
+
+见 [CHANGELOG.md](CHANGELOG.md)。

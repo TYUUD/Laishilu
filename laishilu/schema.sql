@@ -1,0 +1,70 @@
+-- UsageTracker SQLite schema (schema_version = 1)
+-- 所有时间戳均为 Unix epoch 秒（UTC），报告展示时转本地时区。
+
+-- 前台会话：一行 = 一次连续的前台使用会话
+CREATE TABLE IF NOT EXISTS usage_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    app_name      TEXT    NOT NULL,              -- 展示名：微信 / Google Chrome / Counter-Strike 2
+    process_name  TEXT    NOT NULL,              -- 进程名，如 wechat.exe
+    pid           INTEGER,
+    window_title  TEXT,                          -- 仅本地保存
+    start_ts      INTEGER NOT NULL,              -- 会话开始（epoch 秒）
+    end_ts        INTEGER,                       -- 会话结束（epoch 秒）；未结束为 NULL
+    duration_sec  INTEGER NOT NULL DEFAULT 0,    -- 活跃秒数（不含空闲）
+    idle_sec      INTEGER NOT NULL DEFAULT 0,    -- 会话内被判定为空闲的秒数
+    category      TEXT    NOT NULL DEFAULT 'other', -- work/study/browsing/communication/entertainment/game/other
+    game_name     TEXT                           -- 游戏名；非游戏为 NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_start   ON usage_events(start_ts);
+CREATE INDEX IF NOT EXISTS idx_usage_process ON usage_events(process_name);
+CREATE INDEX IF NOT EXISTS idx_usage_game    ON usage_events(game_name);
+CREATE INDEX IF NOT EXISTS idx_usage_app     ON usage_events(app_name);
+
+-- 后台游戏运行：一行 = 一次游戏进程从启动到退出的运行记录
+CREATE TABLE IF NOT EXISTS game_runs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    process_name   TEXT    NOT NULL,
+    pid            INTEGER,
+    game_name      TEXT    NOT NULL,
+    platform       TEXT,                         -- Steam / Epic / WeGame / Xbox / GOG / Ubisoft / EA / Battle.net / 独立
+    exe_path       TEXT,                         -- 仅本地保存
+    start_ts       INTEGER NOT NULL,
+    end_ts         INTEGER,
+    running_sec    INTEGER NOT NULL DEFAULT 0,   -- 总运行秒数（含后台挂机）
+    foreground_sec INTEGER NOT NULL DEFAULT 0    -- 其中位于前台的秒数
+);
+
+CREATE INDEX IF NOT EXISTS idx_game_runs_start ON game_runs(start_ts);
+CREATE INDEX IF NOT EXISTS idx_game_runs_game  ON game_runs(game_name);
+
+-- 同步日志：校时 / 识别目录同步 / 上传查询
+CREATE TABLE IF NOT EXISTS sync_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          INTEGER NOT NULL,                -- 本机时间（epoch 秒）
+    kind        TEXT    NOT NULL,                -- time / catalog / lookup / archive
+    source      TEXT,                            -- ntp:host / https:url / local / remote / lookup
+    ok          INTEGER NOT NULL DEFAULT 0,      -- 1 成功 0 失败
+    offset_sec  REAL,                            -- 校时偏移（秒）
+    detail      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_log_ts ON sync_log(ts);
+
+-- 键值元数据：schema_version / clock_offset_sec / clock_source / last_time_sync_ts
+-- last_catalog_sync_ts / last_seen_year / archived_year_<y> / last_backup_date / paused ...
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+-- 识别目录：进程名 -> 软件名/游戏名/分类（来源 builtin/remote/lookup/games_json）
+CREATE TABLE IF NOT EXISTS catalog_entries (
+    process_name TEXT PRIMARY KEY,               -- 小写进程名，如 wechat.exe
+    app_name     TEXT NOT NULL,
+    category     TEXT NOT NULL DEFAULT 'other',
+    game_name    TEXT,
+    platform     TEXT,
+    source       TEXT,
+    updated_at   INTEGER
+);

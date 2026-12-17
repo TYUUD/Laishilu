@@ -1,0 +1,738 @@
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-13。
+
+运行：python tests/acceptance.py
+结果写入项目根目录 acceptance_report.md。
+"""
+from __future__ import annotations
+
+import ast
+import gzip
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from laishilu import catalog as catmod  # noqa: E402
+from laishilu import db, report, seed, win32  # noqa: E402
+from laishilu.app import LaishiluApp  # noqa: E402
+from laishilu.catalog import Catalog  # noqa: E402
+from laishilu.collector import Collector  # noqa: E402
+from laishilu.config import Config  # noqa: E402
+from laishilu.install import RUN_KEY, Autostart, build_command  # noqa: E402
+from laishilu.scheduler import Scheduler, final_filename, local_ts, preview_filename  # noqa: E402
+from laishilu.storage import Storage  # noqa: E402
+from laishilu.timesync import TimeSync  # noqa: E402
+
+
+# ================================================================ 测试替身
+class FakeClock:
+    def __init__(self, t: int):
+        self.t = int(t)
+
+    def now(self) -> int:
+        return self.t
+
+
+class FakeBackend:
+    def __init__(self):
+        self.locked = False
+        self.idle = 0.0
+        self.fg = win32.ForegroundInfo(
+            pid=100, process_name="Code.exe", exe_path=r"C:\Apps\Code.exe",
+            window_title="main.py - VS Code", class_name="Chrome_WidgetWin_1")
+        self.procs: list[tuple[int, str, str]] = [(100, "Code.exe", r"C:\Apps\Code.exe")]
+
+    def is_locked(self):
+        return self.locked
+
+    def get_idle_seconds(self):
+        return self.idle
+
+    def get_foreground_info(self):
+        return self.fg
+
+    def list_processes(self):
+        return list(self.procs)
+
+
+class Env:
+    pass
+
+
+def make_env(**overrides) -> Env:
+    d = tempfile.mkdtemp(prefix="ut_test_")
+    cfg = Config(data_dir=d)
+    for k, v in overrides.items():
+        cfg.set(k, v)
+    st = Storage(cfg.db_path, cfg)
+    cat = Catalog(cfg, db_path=cfg.db_path, scan_platforms=False)
+    clk = FakeClock(local_ts(2026, 3, 2, 10, 0, 0))
+    be = FakeBackend()
+    col = Collector(cfg, clk, st, cat, backend=be)
+    env = Env()
+    env.dir, env.cfg, env.st, env.cat, env.clock, env.be, env.col = d, cfg, st, cat, clk, be, col
+    return env
+
+
+def rows(conn, sql, args=()):
+    return [tuple(r) for r in conn.execute(sql, args).fetchall()]
+
+
+def expected_from_events(events, start, end):
+    evs = [e for e in events if start <= e["start_ts"] < end]
+    out = {
+        "active_sec": sum(e["duration_sec"] for e in evs),
+        "idle_sec": sum(e["idle_sec"] for e in evs),
+        "sessions": len(evs),
+        "app_count": len({e["app_name"] for e in evs if not e["game_name"]}),
+        "game_count": len({e["game_name"] for e in evs if e["game_name"]}),
+        "game_sec": sum(e["duration_sec"] for e in evs if e["game_name"]),
+        "active_days": len({datetime.fromtimestamp(e["start_ts"]).date() for e in evs}),
+    }
+    monthly, hourly, weekday = [0] * 12, [0] * 24, [0] * 7
+    for e in evs:
+        dt = datetime.fromtimestamp(e["start_ts"])
+        monthly[dt.month - 1] += e["duration_sec"]
+        hourly[dt.hour] += e["duration_sec"]
+        weekday[dt.weekday()] += e["duration_sec"]
+    out["monthly"], out["hourly"], out["weekday"] = monthly, hourly, weekday
+    return out
+
+
+# ================================================================ 验收用例
+class AcceptanceTests(unittest.TestCase):
+    maxDiff = None
+
+    # ---------------------------------------------------------- FR-01
+    def test_fr01_autostart(self):
+        self.assertEqual(RUN_KEY, r"Software\Microsoft\Windows\CurrentVersion\Run")
+        cmd = build_command(ROOT)
+        self.assertIn("run.py", cmd)
+        self.assertIn("pythonw.exe", cmd.lower())  # 无控制台窗口
+        self.assertNotIn("python.exe\"", cmd.lower().replace("pythonw.exe\"", ""))
+        # 用假后端验证 安装/查询/卸载 往返
+        backend: dict = {}
+        auto = Autostart(backend=backend)
+        self.assertIsNone(auto.status())
+        auto.install(cmd)
+        self.assertEqual(auto.status(), cmd)
+        self.assertIn("Laishilu", backend)
+        auto.uninstall()
+        self.assertIsNone(auto.status())
+        # 源码层面：只写 HKCU，不碰 HKLM
+        src = (ROOT / "laishilu" / "install.py").read_text(encoding="utf-8")
+        self.assertIn("HKEY_CURRENT_USER", src)
+        self.assertNotIn("HKEY_LOCAL_MACHINE", src)
+
+    # ---------------------------------------------------------- FR-02
+    def test_fr02_timesync(self):
+        env = make_env()
+        dbp = env.cfg.db_path
+        from laishilu import timesync as tsmod
+        real_ntp, real_https = tsmod.ntp_query, tsmod.https_time_query
+        try:
+            # 1) NTP 成功
+            tsmod.ntp_query = lambda s, timeout=5: 12.5
+            ts = TimeSync(dbp, ntp_servers=["ntp.test"], https_urls=["https://time.test"], timeout=0.2)
+            r = ts.sync()
+            self.assertTrue(r.ok)
+            self.assertTrue(r.source.startswith("ntp:"))
+            self.assertAlmostEqual(ts.now() - int(time.time()), 12.5, delta=1.5)
+            # 2) NTP 全失败 -> HTTPS 兜底
+            def ntp_fail(*a, **k):
+                raise OSError("udp blocked")
+            tsmod.ntp_query = ntp_fail
+            tsmod.https_time_query = lambda u, timeout=5: -3.0
+            r = ts.sync()
+            self.assertTrue(r.ok)
+            self.assertTrue(r.source.startswith("https:"))
+            self.assertAlmostEqual(ts.offset_sec, -3.0, places=6)
+            # 3) 全失败 -> 回退本机时钟，不抛异常
+            def https_fail(*a, **k):
+                raise OSError("offline")
+            tsmod.https_time_query = https_fail
+            r = ts.sync()
+            self.assertFalse(r.ok)
+            self.assertEqual(r.source, "local")
+            self.assertEqual(ts.offset_sec, 0.0)
+            self.assertAlmostEqual(ts.now() - int(time.time()), 0, delta=1.5)
+            # 持久化 + 重新加载
+            conn = db.connect(dbp)
+            self.assertEqual(db.meta_get(conn, "clock_source"), "local")
+            log = rows(conn, "SELECT source, ok, offset_sec FROM sync_log WHERE kind='time' ORDER BY id")
+            self.assertEqual([x[0] for x in log], ["ntp:ntp.test", "https:https://time.test", "local"])
+            self.assertEqual([x[1] for x in log], [1, 1, 0])
+            conn.close()
+            ts2 = TimeSync(dbp)
+            self.assertEqual(ts2.source, "local")
+            # 未到间隔不重复同步
+            self.assertIsNone(ts2.maybe_sync())
+        finally:
+            tsmod.ntp_query, tsmod.https_time_query = real_ntp, real_https
+
+    # ---------------------------------------------------------- FR-03
+    def test_fr03_foreground_polling(self):
+        env = make_env(poll_interval_sec=5)
+        self.assertLessEqual(env.cfg.get("poll_interval_sec"), 10)
+        t0 = env.clock.t
+        env.col.tick(t0)
+        for i in range(1, 5):
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        # 切窗口：一个轮询周期（5s ≤ 10s）内落库
+        env.be.fg = win32.ForegroundInfo(
+            pid=200, process_name="WeChat.exe", exe_path=r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+            window_title="微信", class_name="WeChatMainWndForPC")
+        env.clock.t = t0 + 25
+        env.col.tick(env.clock.t)
+        evs = rows(env.st.conn, "SELECT app_name, process_name, window_title, start_ts, end_ts, duration_sec, category FROM usage_events ORDER BY id")
+        self.assertEqual(len(evs), 2)
+        self.assertEqual(evs[0][:3], ("Visual Studio Code", "Code.exe", "main.py - VS Code"))
+        self.assertEqual(evs[0][3:6], (t0, t0 + 25, 25))  # 旧会话收尾
+        self.assertEqual(evs[1][:3], ("微信", "WeChat.exe", "微信"))  # 新会话立即入库
+        self.assertEqual(evs[1][3], t0 + 25)
+        self.assertEqual(evs[1][6], "communication")
+
+    # ---------------------------------------------------------- FR-04
+    def test_fr04_idle_not_active(self):
+        env = make_env()
+        t0 = env.clock.t
+        env.col.tick(t0)
+        for i in range(1, 13):  # 活跃 60s
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        # 空闲阈值 300s：5s 步进涨到 300
+        for i in range(1, 61):
+            env.clock.t = t0 + 60 + i * 5
+            env.be.idle = i * 5.0
+            env.col.tick(env.clock.t)
+        self.assertTrue(env.col.is_idle)
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec, idle_sec FROM usage_events")
+        self.assertEqual(len(evs), 1)
+        start, end, dur, idle = evs[0]
+        self.assertEqual(end - start, 360)
+        self.assertEqual(idle, 300)
+        self.assertEqual(dur, 60)          # 空闲 5 分钟不计活跃
+        self.assertEqual(dur + idle, end - start)
+        # 继续空闲 60s：不产生新会话
+        for i in range(12):
+            env.clock.t += 5
+            env.be.idle += 5
+            env.col.tick(env.clock.t)
+        self.assertEqual(env.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 1)
+        # 恢复输入：开新会话并正常计时
+        env.be.idle = 0.0
+        env.clock.t += 5
+        env.col.tick(env.clock.t)
+        resume_ts = env.clock.t
+        for _ in range(7):  # +35s
+            env.clock.t += 5
+            env.col.tick(env.clock.t)
+        env.col.flush()
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec, idle_sec FROM usage_events ORDER BY id")
+        self.assertEqual(len(evs), 2)
+        self.assertEqual(evs[1][0], resume_ts)
+        self.assertEqual(evs[1][2], 35)
+        self.assertEqual(evs[1][3], 0)
+
+    # ---------------------------------------------------------- FR-05
+    def test_fr05_lock_and_sleep(self):
+        env = make_env()
+        t0 = env.clock.t
+        env.col.tick(t0)
+        for i in range(1, 7):  # 活跃 30s
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        # 锁屏 30s：结束会话，不新增
+        env.be.locked = True
+        for i in range(1, 7):
+            env.clock.t = t0 + 30 + i * 5
+            env.col.tick(env.clock.t)
+        self.assertTrue(env.col.is_locked)
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events")
+        self.assertEqual(len(evs), 1)
+        # 锁屏在 t0+35 的 tick 被检测到，会话在检测时刻收尾（误差 ≤ 1 个轮询周期）
+        self.assertEqual(evs[0], (t0, t0 + 35, 35))
+        # 解锁：开新会话
+        env.be.locked = False
+        env.clock.t = t0 + 65
+        env.col.tick(env.clock.t)
+        unlock_ts = env.clock.t
+        for i in range(1, 3):  # +10s
+            env.clock.t = unlock_ts + i * 5
+            env.col.tick(env.clock.t)
+        # 睡眠/休眠：时钟跳变 +120s，上一段截到上次 tick，不把睡眠算进活跃
+        last_tick = env.clock.t
+        env.clock.t = last_tick + 120
+        env.col.tick(env.clock.t)
+        wake_ts = env.clock.t
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events ORDER BY id")
+        self.assertEqual(len(evs), 3)
+        self.assertEqual(evs[1], (unlock_ts, last_tick, last_tick - unlock_ts))
+        self.assertEqual(evs[2][0], wake_ts)   # 醒来后开新会话
+        self.assertEqual(evs[2][2], 0)
+
+    # ---------------------------------------------------------- FR-06
+    def test_fr06_game_identification(self):
+        env = make_env(game_scan_interval_sec=10, flush_interval_sec=30)
+        be = env.be
+        cs2 = win32.ForegroundInfo(
+            pid=300, process_name="cs2.exe",
+            exe_path=r"D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
+            window_title="Counter-Strike 2", class_name="Valve001")
+        ys = win32.ForegroundInfo(
+            pid=400, process_name="YuanShen.exe", exe_path=r"D:\Genshin Impact\Game\YuanShen.exe",
+            window_title="原神", class_name="UnityWndClass")
+        note = win32.ForegroundInfo(
+            pid=500, process_name="notepad.exe", exe_path=r"C:\Windows\System32\notepad.exe",
+            window_title="无标题 - 记事本", class_name="Notepad")
+        be.procs = [(300, "cs2.exe", cs2.exe_path), (400, "YuanShen.exe", ys.exe_path),
+                    (500, "notepad.exe", note.exe_path)]
+        be.fg = cs2
+        t0 = env.clock.t
+        env.col.tick(t0)
+        for i in range(1, 7):  # cs2 前台 30s
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        be.fg = note
+        for i in range(7, 12):  # notepad 前台 25s（到 t0+60）
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        # 游戏进程退出 -> 下一次扫描（t0+60）收尾
+        be.procs = [(500, "notepad.exe", note.exe_path)]
+        env.col.tick(t0 + 60)
+        env.col.stop(t0 + 65)
+        evs = rows(env.st.conn, "SELECT app_name, process_name, start_ts, end_ts, duration_sec, category, game_name FROM usage_events ORDER BY id")
+        self.assertEqual(evs[0][0], "Counter-Strike 2")
+        self.assertEqual(evs[0][4], 35)  # 切换在 t0+35 的 tick 被检测到
+        self.assertEqual(evs[0][5], "game")
+        self.assertEqual(evs[0][6], "Counter-Strike 2")
+        self.assertEqual(evs[1][0], "记事本")
+        self.assertEqual(evs[1][5], "other")
+        self.assertEqual(evs[1][4], 30)  # t0+35 -> t0+65
+        runs = rows(env.st.conn, "SELECT process_name, game_name, platform, start_ts, end_ts, running_sec, foreground_sec FROM game_runs ORDER BY process_name")
+        by_name = {r[0]: r for r in runs}
+        self.assertEqual(set(by_name), {"cs2.exe", "YuanShen.exe"})
+        self.assertEqual(by_name["cs2.exe"][2], "Steam")
+        self.assertEqual(by_name["cs2.exe"][3:7], (t0, t0 + 60, 60, 30))  # 前台 30s，总运行 60s
+        self.assertEqual(by_name["YuanShen.exe"][2], "独立")
+        self.assertEqual(by_name["YuanShen.exe"][3:7], (t0, t0 + 60, 60, 0))  # 纯后台运行
+        # 自定义 games.json + 启动器不算游戏
+        env.cfg.games_path.write_text(json.dumps({"MyGame.exe": {"name": "我的自定义游戏", "platform": "Steam"}}, ensure_ascii=False), encoding="utf-8")
+        cat = Catalog(env.cfg, scan_platforms=False)
+        self.assertEqual(cat.resolve_game("MyGame.exe", r"E:\Games\MyGame.exe"), ("我的自定义游戏", "Steam"))
+        self.assertIsNone(cat.resolve_game("steam.exe", r"D:\Steam\steam.exe"))
+        r = cat.resolve("cs2.exe", cs2.exe_path, "Counter-Strike 2", "Valve001")
+        self.assertEqual((r.category, r.game_name, r.platform, r.track), ("game", "Counter-Strike 2", "Steam", True))
+
+    # ---------------------------------------------------------- FR-07
+    def test_fr07_daily_backup(self):
+        env = make_env(backup_retention=14, backup_gzip=True)
+        seed.seed_sample(env.st.conn)
+        env.st.conn.commit()
+        now = local_ts(2026, 3, 2, 12, 0)
+        b1 = env.st.daily_backup(now)
+        self.assertIsNotNone(b1)
+        self.assertTrue(b1.exists() and b1.name.endswith(".db.gz"))
+        self.assertIsNone(env.st.daily_backup(now + 3600))  # 当天第二次跳过
+        # 恢复验证：解压后行数与内容一致
+        raw = gzip.open(b1, "rb").read()
+        restore = Path(env.dir) / "restore.db"
+        restore.write_bytes(raw)
+        rc = sqlite3.connect(restore)
+        self.assertEqual(rc.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 6)
+        self.assertEqual(rc.execute("SELECT SUM(duration_sec) FROM usage_events").fetchone()[0], 14400)
+        self.assertEqual(rc.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        rc.close()
+        # 轮转：连续 20 天，只保留最近 14 份
+        for i in range(1, 20):
+            env.st.daily_backup(now + i * 86400, force=True)
+        backups = env.st.list_backups()
+        self.assertEqual(len(backups), 14)
+        self.assertEqual(backups[0].name, "usage-2026-03-08.db.gz")
+        self.assertEqual(backups[-1].name, "usage-2026-03-21.db.gz")
+        self.assertEqual([p for p in Path(env.cfg.backups_dir).glob(".tmp-*")], [])
+
+    # ---------------------------------------------------------- FR-08
+    def test_fr08_annual_archive(self):
+        env = make_env()
+        seed.seed_sample(env.st.conn)
+        env.st.conn.commit()
+        now = local_ts(2027, 1, 1, 0, 4)
+        arc = env.st.annual_archive(2026, now=now)
+        self.assertIsNotNone(arc)
+        self.assertEqual(arc.name, "usage_2026.db")
+        self.assertTrue(arc.exists())
+        self.assertFalse(bool(os.stat(arc).st_mode & stat.S_IWRITE))  # 只读
+        rc = sqlite3.connect(f"file:{arc.as_posix()}?mode=ro", uri=True)
+        self.assertEqual(rc.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 6)
+        self.assertEqual(rc.execute("SELECT COUNT(*) FROM game_runs").fetchone()[0], 2)
+        self.assertEqual(rc.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        rc.close()
+        mtime = arc.stat().st_mtime_ns
+        arc2 = env.st.annual_archive(2026, now=now + 999)  # 已存在：不覆盖
+        self.assertEqual(arc2, arc)
+        self.assertEqual(arc.stat().st_mtime_ns, mtime)
+        self.assertEqual(env.st.get_meta("archived_year_2026"), str(arc))
+        self.assertEqual(env.st.conn.execute("SELECT COUNT(*) FROM sync_log WHERE kind='archive'").fetchone()[0], 1)
+        # 主库不受影响，仍可写
+        eid = env.st.create_event("微信", "WeChat.exe", 1, "微信", now + 10, "communication")
+        env.st.update_event(eid, now + 20, 10, 0)
+        self.assertEqual(env.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 7)
+
+    # ---------------------------------------------------------- FR-09
+    def test_fr09_scheduler_year_end(self):
+        env = make_env()
+        seed.seed_sample(env.st.conn)
+        # 12/31 当天的一条记录：预览版不应包含，完整版应包含
+        eid = env.st.create_event("Google Chrome", "chrome.exe", 1, "年终盘点",
+                                  local_ts(2026, 12, 31, 10, 0), "browsing")
+        env.st.update_event(eid, local_ts(2026, 12, 31, 11, 0), 3600, 0)
+        env.st.conn.commit()
+        sch = Scheduler(env.cfg, env.clock, env.st)
+        reports_dir, archive_dir = Path(env.cfg.reports_dir), Path(env.cfg.archive_dir)
+
+        # 年中：不生成报告
+        self.assertEqual([p.name for p in reports_dir.glob("*.html")], [])
+        sch.tick(local_ts(2026, 6, 1, 12, 0), force=True)
+        self.assertEqual([p.name for p in reports_dir.glob("*.html")], [])
+        self.assertEqual(env.st.get_meta("last_seen_year"), "2026")
+
+        # 12/31 00:00 -> 预览版（截至 12/30）
+        a = sch.tick(local_ts(2026, 12, 31, 0, 0), force=True)
+        self.assertIn(f"report_preview:{preview_filename(2026)}", a)
+        preview = reports_dir / preview_filename(2026)
+        self.assertTrue(preview.exists())
+        self.assertFalse((reports_dir / final_filename(2026)).exists())
+        self.assertEqual(list(archive_dir.glob("*.db")), [])
+        p_html = preview.read_text(encoding="utf-8")
+        self.assertIn("截至 12-30", p_html)
+        self.assertIn("4 小时 0 分钟", p_html)      # 只含 1/1–12/30 的 4 小时
+        self.assertNotIn("5 小时 0 分钟", p_html)
+
+        # 12/31 12:00 -> 不重复生成
+        self.assertEqual(sch.tick(local_ts(2026, 12, 31, 12, 0), force=True), [])
+
+        # 1/1 00:04 -> 跨年归档已生成，完整版还没到点
+        a = sch.tick(local_ts(2027, 1, 1, 0, 4), force=True)
+        self.assertIn("archive:usage_2026.db", a)
+        self.assertTrue((archive_dir / "usage_2026.db").exists())
+        self.assertFalse((reports_dir / final_filename(2026)).exists())
+
+        # 1/1 00:05 -> 完整版（含 12/31）
+        a = sch.tick(local_ts(2027, 1, 1, 0, 5), force=True)
+        self.assertIn(f"report_final:{final_filename(2026)}", a)
+        final = reports_dir / final_filename(2026)
+        self.assertTrue(final.exists())
+        f_html = final.read_text(encoding="utf-8")
+        self.assertIn("5 小时 0 分钟", f_html)
+        self.assertNotIn("截至 12-30", f_html)
+
+        # 绝不覆盖已有年度报告
+        final.write_text("KEEP-ME", encoding="utf-8")
+        sch.tick(local_ts(2027, 1, 2, 9, 0), force=True)
+        self.assertEqual(final.read_text(encoding="utf-8"), "KEEP-ME")
+
+        # 补生成：跨年时关机，3 月才开机
+        env2 = make_env()
+        seed.seed_sample(env2.st.conn)
+        env2.st.conn.commit()
+        env2.st.set_meta("last_seen_year", "2026")
+        sch2 = Scheduler(env2.cfg, env2.clock, env2.st)
+        a = sch2.tick(local_ts(2027, 3, 15, 10, 0), force=True)
+        self.assertIn("archive:usage_2026.db", a)
+        self.assertIn(f"report_preview:{preview_filename(2026)}", a)
+        self.assertIn(f"report_final:{final_filename(2026)}", a)
+        self.assertTrue((Path(env2.cfg.archive_dir) / "usage_2026.db").exists())
+        self.assertTrue((Path(env2.cfg.reports_dir) / preview_filename(2026)).exists())
+        self.assertTrue((Path(env2.cfg.reports_dir) / final_filename(2026)).exists())
+
+    # ---------------------------------------------------------- FR-10
+    def test_fr10_report_aggregation(self):
+        env = make_env()
+        seed.seed_sample(env.st.conn)
+        env.st.conn.commit()
+        start, end = local_ts(2026, 1, 1), local_ts(2027, 1, 1)
+        data = report.build_report_data(env.st.conn, start, end)
+        exp = expected_from_events(seed.SAMPLE_EVENTS, start, end)
+        k = data["kpis"]
+        for key in ("active_sec", "idle_sec", "sessions", "app_count", "game_count", "game_sec", "active_days"):
+            self.assertEqual(k[key], exp[key], key)
+        self.assertEqual(data["monthly"], exp["monthly"])
+        self.assertEqual(data["hourly"], exp["hourly"])
+        self.assertEqual(data["weekday"], exp["weekday"])
+        self.assertEqual([a["app_name"] for a in data["top_apps"]],
+                         ["Visual Studio Code", "Google Chrome", "微信", "MysteryTool.exe"])
+        self.assertEqual({c["category"]: c["active_sec"] for c in data["categories"]},
+                         {"game": 7500, "work": 3000, "browsing": 2400, "communication": 900, "other": 600})
+        games = {g["game_name"]: g for g in data["games"]}
+        self.assertEqual((games["Counter-Strike 2"]["foreground_sec"], games["Counter-Strike 2"]["background_sec"],
+                          games["Counter-Strike 2"]["platform"]), (4800, 600, "Steam"))
+        self.assertEqual((games["原神"]["foreground_sec"], games["原神"]["background_sec"],
+                          games["原神"]["platform"]), (2700, 1500, "独立"))
+        self.assertEqual(data["unknown"][0]["process_name"], "MysteryTool.exe")
+
+        out1 = report.generate_report(env.st.conn, 2026, start, end, Path(env.cfg.reports_dir) / "年度总结_2026.html",
+                                      generated_ts=local_ts(2027, 1, 1, 0, 5),
+                                      clock_info={"source": "ntp:ntp.aliyun.com", "offset_sec": 0.42})
+        html = out1.read_text(encoding="utf-8")
+        for needle in ("2026 年度电脑使用报告", "Visual Studio Code", "Counter-Strike 2", "Steam",
+                       "MysteryTool.exe", "原神", "4 小时 0 分钟", "ntp:ntp.aliyun.com"):
+            self.assertIn(needle, html, needle)
+        self.assertNotIn("http://", html)   # 单文件、无外链
+        self.assertNotIn("https://", html)
+        self.assertNotIn("<script", html)
+        # 不覆盖：第二次另存
+        out2 = report.generate_report(env.st.conn, 2026, start, end, out1, generated_ts=local_ts(2027, 1, 1, 0, 6))
+        self.assertNotEqual(out1, out2)
+        self.assertIn("_重生成_", out2.name)
+        self.assertNotIn("_重生成_", out1.name)
+        self.assertTrue(out1.exists() and out2.exists())
+
+    # ---------------------------------------------------------- FR-11
+    def test_fr11_tray_and_pause(self):
+        env = make_env(idle_threshold_sec=300)
+        app = LaishiluApp(env.cfg, backend=env.be)
+        try:
+            app.collector.tick()
+            n1 = app.storage.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
+            self.assertEqual(n1, 1)
+            app.pause()
+            self.assertTrue(app.is_paused)
+            self.assertEqual(app.storage.get_meta("paused"), "1")
+            app.collector.tick()
+            self.assertEqual(app.storage.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 1)  # 暂停期间不落库
+            app.resume()
+            self.assertFalse(app.is_paused)
+            self.assertEqual(app.storage.get_meta("paused"), "0")
+            app.collector.tick()
+            self.assertEqual(app.storage.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 2)  # 恢复后继续记录
+            # 打开报告：指向最新报告
+            fake_report = Path(env.cfg.reports_dir) / "年度总结_2026.html"
+            fake_report.write_text("<html>demo</html>", encoding="utf-8")
+            opened = []
+            orig_startfile = getattr(os, "startfile", None)
+            os.startfile = lambda p: opened.append(str(p))  # type: ignore[attr-defined]
+            try:
+                got = app.open_report()
+                self.assertEqual(got, fake_report)
+                self.assertEqual(opened, [str(fake_report)])
+                app.open_data_dir()
+                self.assertEqual(opened[-1], str(env.cfg.data_dir))
+            finally:
+                if orig_startfile is not None:
+                    os.startfile = orig_startfile  # type: ignore[attr-defined]
+        finally:
+            app.shutdown()
+
+        # 托盘：真实创建隐藏窗口 + 托盘图标，投递菜单命令验证动作路由
+        from laishilu.tray import (ID_EXIT, ID_OPEN_DIR, ID_OPEN_REPORT, ID_PAUSE, WM_COMMAND, TrayApp, user32)
+
+        class FakeController:
+            def __init__(self):
+                self.is_paused = False
+                self.calls: list[str] = []
+
+            def pause(self):
+                self.calls.append("pause"); self.is_paused = True
+
+            def resume(self):
+                self.calls.append("resume"); self.is_paused = False
+
+            def open_report(self):
+                self.calls.append("open_report")
+
+            def open_data_dir(self):
+                self.calls.append("open_dir")
+
+            def shutdown(self):
+                self.calls.append("shutdown")
+
+        ctl = FakeController()
+        tray = TrayApp(ctl)
+        th = threading.Thread(target=tray.run, daemon=True)
+        th.start()
+        for _ in range(80):
+            if tray.hwnd:
+                break
+            time.sleep(0.05)
+        self.assertTrue(tray.hwnd, "托盘窗口创建失败")
+        self.assertTrue(tray._icon_added, "托盘图标添加失败")
+        for cmd in (ID_PAUSE, ID_PAUSE, ID_OPEN_REPORT, ID_OPEN_DIR, ID_EXIT):
+            user32.PostMessageW(tray.hwnd, WM_COMMAND, cmd, 0)
+            time.sleep(0.15)
+        th.join(timeout=3)
+        self.assertFalse(th.is_alive(), "托盘消息循环未退出")
+        self.assertEqual(ctl.calls, ["pause", "resume", "open_report", "open_dir", "shutdown"])
+
+    # ---------------------------------------------------------- FR-12
+    def test_fr12_compliance(self):
+        pkg = ROOT / "laishilu"
+        stdlib = set(getattr(sys, "stdlib_module_names", set()))
+        local = {p.stem for p in pkg.glob("*.py")} | {"laishilu"}
+        banned = ("SetSystemTime", "GetSaveFileName", "asksaveasfilename", "filedialog",
+                  "requireAdministrator", "runas", "ShellExecute", "HKEY_LOCAL_MACHINE")
+        for py in sorted(pkg.glob("*.py")):
+            src = py.read_text(encoding="utf-8")
+            tree = ast.parse(src)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertIn(top, stdlib | local, f"{py.name} 引入非标准库依赖: {alias.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    if node.level == 0 and node.module:
+                        top = node.module.split(".")[0]
+                        self.assertIn(top, stdlib | local, f"{py.name} 引入非标准库依赖: {node.module}")
+            for token in banned:
+                self.assertNotIn(token, src, f"{py.name} 出现禁止项: {token}")
+        # 自启只写 HKCU（前面已断言 install.py 无 HKLM）
+        self.assertIn("HKEY_CURRENT_USER", (pkg / "install.py").read_text(encoding="utf-8"))
+        # 上传只发生在 catalog.http_post_json，且载荷只含 client + processes（见 FR-13）
+        uploaders = [p.name for p in pkg.glob("*.py") if "http_post_json(" in p.read_text(encoding="utf-8")]
+        self.assertEqual(uploaders, ["catalog.py"])
+
+    # ---------------------------------------------------------- FR-13
+    def test_fr13_catalog_sync(self):
+        env = make_env()
+        seed.seed_sample(env.st.conn)
+        env.st.conn.commit()
+        env.st.close()
+        env.cfg.set("catalog_url", "https://catalog.test/entries.json")
+        env.cfg.set("lookup_url", "https://lookup.test/resolve")
+        env.cfg.set("catalog_sync_interval_days", 30)
+        calls = {"get": [], "post": []}
+        real_get, real_post = catmod.http_get_json, catmod.http_post_json
+
+        def fake_get(url, timeout=10.0):
+            calls["get"].append(url)
+            return {"entries": {"MysteryTool.exe": {"name": "神秘工具", "category": "work"}}}
+
+        def fake_post(url, payload, timeout=10.0):
+            calls["post"].append(json.loads(json.dumps(payload)))
+            return {"results": {"legacy.exe": {"name": "老工具", "category": "other"}}}
+
+        catmod.http_get_json, catmod.http_post_json = fake_get, fake_post
+        try:
+            cat = Catalog(env.cfg, db_path=env.cfg.db_path, scan_platforms=False)
+            now = local_ts(2026, 3, 2, 10, 0)
+            r = cat.sync(now=now)
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["downloaded"], 1)
+            self.assertEqual(r["uploaded"], 1)
+            self.assertEqual(calls["get"], ["https://catalog.test/entries.json"])
+            # 上传请求体只含去重后的进程名：无窗口标题、无时长、无路径
+            self.assertEqual(len(calls["post"]), 1)
+            payload = calls["post"][0]
+            self.assertEqual(set(payload), {"client", "processes"})
+            self.assertEqual(payload["processes"], ["MysteryTool.exe"])
+            body = json.dumps(payload, ensure_ascii=False)
+            for forbidden in ("Python 3.11 文档", "window_title", "duration", "exe_path", "C:\\", "微信"):
+                self.assertNotIn(forbidden, body)
+            # 历史回填 + 目录入库
+            conn = db.connect(env.cfg.db_path)
+            self.assertEqual(rows(conn, "SELECT app_name, category FROM usage_events WHERE process_name='MysteryTool.exe'"),
+                             [("神秘工具", "work")])
+            self.assertEqual(rows(conn, "SELECT app_name, category, source FROM catalog_entries WHERE process_name='mysterytool.exe'"),
+                             [("神秘工具", "work", "remote")])
+            self.assertEqual(rows(conn, "SELECT app_name, source FROM catalog_entries WHERE process_name='legacy.exe'"),
+                             [("老工具", "lookup")])
+            self.assertEqual(rows(conn, "SELECT kind, ok, source FROM sync_log WHERE kind='catalog'"), [("catalog", 1, "remote")])
+            conn.close()
+            # 29 天内不重复同步；满 30 天再次同步
+            self.assertIsNone(cat.sync(now=now + 29 * 86400))
+            self.assertEqual(len(calls["get"]), 1)
+            r2 = cat.sync(now=now + 30 * 86400)
+            self.assertIsNotNone(r2)
+            self.assertEqual(len(calls["get"]), 2)
+            self.assertEqual(len(calls["post"]), 1)  # 已无未识别进程，不再上传
+            # 断网：静默失败、记录 sync_log、不抛异常
+            def boom(*a, **k):
+                raise OSError("offline")
+            catmod.http_get_json = boom
+            r3 = cat.sync(now=now + 61 * 86400)
+            self.assertIsNotNone(r3)
+            self.assertFalse(r3["ok"])
+            conn = db.connect(env.cfg.db_path)
+            self.assertEqual(conn.execute("SELECT ok FROM sync_log WHERE kind='catalog' ORDER BY id DESC LIMIT 1").fetchone()[0], 0)
+            conn.close()
+        finally:
+            catmod.http_get_json, catmod.http_post_json = real_get, real_post
+
+        # 本地识别：版本信息兜底、资源管理器、系统组件排除、系统工具放行
+        cat = Catalog(env.cfg, scan_platforms=False)
+        orig_ver = win32.get_file_version_strings
+        win32.get_file_version_strings = lambda p: {"FileDescription": "超级工具"} if p.lower().endswith("super.exe") else {}
+        try:
+            r = cat.resolve("super.exe", r"C:\Tools\super.exe", "Super", "x")
+            self.assertEqual((r.track, r.app_name), (True, "超级工具"))
+        finally:
+            win32.get_file_version_strings = orig_ver
+        self.assertFalse(cat.resolve("explorer.exe", r"C:\Windows\explorer.exe", "Program Manager", "Progman").track)
+        self.assertTrue(cat.resolve("explorer.exe", r"C:\Windows\explorer.exe", "下载 - 文件资源管理器", "CabinetWClass").track)
+        self.assertFalse(cat.resolve("SearchHost.exe", r"C:\Windows\SystemApps\SearchHost.exe", "搜索", "x").track)
+        self.assertFalse(cat.resolve("svchost.exe", r"C:\Windows\System32\svchost.exe", "服务", "x").track)
+        self.assertTrue(cat.resolve("notepad.exe", r"C:\Windows\System32\notepad.exe", "无标题 - 记事本", "Notepad").track)
+        self.assertEqual(cat.resolve("WeChat.exe", "", "微信", "x").app_name, "微信")
+        self.assertEqual(cat.resolve("unknownthing.exe", r"D:\Tools\unknownthing.exe", "x", "x").app_name, "unknownthing.exe")
+
+
+# ================================================================ 报告输出
+FR_META = {
+    "test_fr01_autostart": ("FR-01", "开机自启：HKCU Run，pythonw 无窗口，无需管理员"),
+    "test_fr02_timesync": ("FR-02", "联网校时：NTP 优先 → HTTPS 兜底 → 本机时钟回退"),
+    "test_fr03_foreground_polling": ("FR-03", "前台窗口采集：切窗口 10 秒内落库"),
+    "test_fr04_idle_not_active": ("FR-04", "空闲检测：空闲 5 分钟不计活跃，恢复后开新会话"),
+    "test_fr05_lock_and_sleep": ("FR-05", "锁屏/睡眠：不产生活跃时长，醒后重新开始"),
+    "test_fr06_game_identification": ("FR-06", "游戏识别：前台/后台/平台/自定义映射，启动器不算游戏"),
+    "test_fr07_daily_backup": ("FR-07", "每日 gzip 备份 + 恢复校验 + 14 份轮转"),
+    "test_fr08_annual_archive": ("FR-08", "年度归档快照：完整、只读、不覆盖"),
+    "test_fr09_scheduler_year_end": ("FR-09", "跨年：12/31 预览、1/1 完整版、补生成、不覆盖已有报告"),
+    "test_fr10_report_aggregation": ("FR-10", "报告：SQL 聚合与手算一致，单文件 HTML 无外链"),
+    "test_fr11_tray_and_pause": ("FR-11", "托盘：暂停/恢复不落库，打开报告/数据目录，退出"),
+    "test_fr12_compliance": ("FR-12", "红线：仅标准库、无保存弹窗、无管理员、无改系统时间"),
+    "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
+}
+
+
+def run_acceptance() -> unittest.TestResult:
+    suite = unittest.TestLoader().loadTestsFromTestCase(AcceptanceTests)
+    runner = unittest.TextTestRunner(verbosity=2, stream=sys.stdout)
+    result = runner.run(suite)
+    failed = {t.id().split(".")[-1] for t, _ in result.failures + result.errors}
+    skipped = {t.id().split(".")[-1] for t, _ in result.skipped}
+    lines = ["# 验收结果（FR-01 ~ FR-13）", "",
+             f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
+             f"- Python：{sys.version.split()[0]}",
+             f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",
+             "", "| FR | 验收内容 | 结果 |", "|---|---|---|"]
+    for name, (fid, desc) in FR_META.items():
+        status = "FAIL" if name in failed else ("SKIP" if name in skipped else "PASS")
+        lines.append(f"| {fid} | {desc} | {status} |")
+    if result.failures or result.errors:
+        lines += ["", "## 失败详情", ""]
+        for test, tb in result.failures + result.errors:
+            lines.append(f"### {test.id().split('.')[-1]}")
+            lines.append("```")
+            lines.append(tb.strip()[-3000:])
+            lines.append("```")
+    (ROOT / "acceptance_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"\n验收结果已写入 {ROOT / 'acceptance_report.md'}")
+    return result
+
+
+if __name__ == "__main__":
+    res = run_acceptance()
+    sys.exit(0 if res.wasSuccessful() else 1)
