@@ -916,22 +916,32 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(win.data["kpis"]["sessions"], exp["kpis"]["sessions"])
         self.assertEqual(len(win.data["recent"]), 6)
 
-        # 底部按钮：等一次绘制拿到命中区域，点击「打开年度报告」
+        # 底部按钮：等一次绘制拿到命中区域；「打开年度报告」已移除，只保留「数据目录」「设置」
         for _ in range(80):
-            if len(win._hit_buttons) >= 3:
+            if len(win._hit_buttons) >= 2:
                 break
             time.sleep(0.05)
         btn = {a: (x, y, w, h) for x, y, w, h, a in win._hit_buttons}
-        self.assertEqual(set(btn), {"report", "dir", "settings"})
-        bx, by, bw, bh = btn["report"]
+        self.assertEqual(set(btn), {"dir", "settings"})
+        # 离屏双缓冲：整帧画到内存位图后一次 BitBlt 上屏，位图尺寸 = 客户区物理像素
+        self.assertTrue(win._bb_dc, "应使用离屏双缓冲绘制")
+        crc = wt.RECT()
+        u32.GetClientRect(hwnd, ctypes.byref(crc))
+        self.assertEqual(win._bb_size, (crc.right - crc.left, crc.bottom - crc.top))
+        bx, by, bw, bh = btn["dir"]
         bmx = int(round((bx + bw / 2) * sc))
         bmy = int(round((by + bh / 2) * sc))
         u32.PostMessageW(hwnd, 0x0202, 0, (bmy << 16) | bmx)
         for _ in range(60):
-            if "open_report" in ctl.calls:
+            if "open_dir" in ctl.calls:
                 break
             time.sleep(0.05)
-        self.assertEqual(ctl.calls, ["open_report"])
+        self.assertEqual(ctl.calls, ["open_dir"])
+        # 数据没有变化时，定时刷新不触发重绘（不会每 5 秒闪一下）
+        paints = win._paint_count
+        u32.PostMessageW(hwnd, 0x0113, 1, 0)  # WM_TIMER, TIMER_REFRESH
+        time.sleep(0.35)
+        self.assertEqual(win._paint_count, paints, "数据未变化时定时器不应触发重绘")
 
         # 拖拽缩放：缩小到最小尺寸附近 → 切到紧凑布局；恢复原尺寸 → 回到宽屏布局
         rc = wt.RECT()
@@ -985,6 +995,12 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("gdiplus", ui_src)
         self.assertIn("CLEARTYPE_QUALITY", ui_src)
         self.assertIn("ensure_fonts", ui_src)
+        # 离屏双缓冲（整帧 BitBlt 上屏）+ 多显示器 DPI 变化处理；主界面不再有「打开年度报告」按钮（托盘保留）
+        self.assertIn("CreateCompatibleDC", ui_src)
+        self.assertIn("BitBlt", ui_src)
+        self.assertIn("WM_DPICHANGED", ui_src)
+        self.assertNotIn("打开年度报告", ui_src)
+        self.assertIn("打开年度报告", (ROOT / "laishilu" / "tray.py").read_text(encoding="utf-8"))
         gp_src = (ROOT / "laishilu" / "gdiplus.py").read_text(encoding="utf-8")
         self.assertIn("GdipSetSmoothingMode", gp_src)
         self.assertIn("GdipFillPath", gp_src)
@@ -1271,8 +1287,9 @@ FR_META = {
     "test_fr12_compliance": ("FR-12", "红线：仅标准库、无保存弹窗、无管理员、无改系统时间"),
     "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
     "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
-    "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮、自动刷新、单实例唤起；"
-                                           "可拖拽缩放 + 自适应布局 + GDI+ 矢量抗锯齿 + 内置思源黑体；排除自身（角落展示）；独立游戏排行榜"),
+    "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮（数据目录/设置）、自动刷新、单实例唤起；"
+                                           "可拖拽缩放 + 自适应布局 + GDI+ 矢量抗锯齿 + 内置思源黑体；离屏双缓冲不闪烁、数据未变不重绘；"
+                                           "排除自身（角落展示）；独立游戏排行榜"),
     "test_fr16_settings_data_archive_reset": ("FR-16", "设置页（整合在主界面窗口内，右上角返回）：显示当前数据位置并可打开文件夹；"
                                                         "存档位置可更改；重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录"),
 }

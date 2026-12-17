@@ -98,7 +98,7 @@ if IS_WINDOWS:
         user32.MessageBoxW(parent, text, title, flags)
 
     def _choose_folder(parent, title: str, initial: str | None = None) -> str | None:
-        """系统「选择文件夹」对话框；取消返回 None。"""
+        """系统「选择文件夹」对话框；取消返回 None。initial 仅保留调用接口（系统对话框不支持定位初始目录）。"""
         hr = ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
         com_ok = hr in (0, 1)
         try:

@@ -118,13 +118,6 @@ class LaishiluApp:
         except Exception:  # noqa: BLE001
             log.exception("failed to open data dir")
 
-    def open_archive_dir(self) -> None:
-        try:
-            self.config.archive_dir.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(self.config.archive_dir))  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001
-            log.exception("failed to open archive dir")
-
     def reset_data(self) -> Path | None:
         """重置数据：把当前记录归档为一份新存档（只读），然后开始一份新的空记录。"""
         was_paused = self.collector.paused

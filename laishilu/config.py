@@ -93,7 +93,6 @@ DEFAULT_CONFIG = {
     "lookup_url": "",
     "catalog_timeout_sec": 10,
     # ---- 报告/日志 ----
-    "include_window_titles_in_report": False,
     "log_level": "INFO",
     "log_max_bytes": 1048576,
     "log_backup_count": 5,

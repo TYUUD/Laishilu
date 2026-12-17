@@ -12,10 +12,10 @@
 | 项目 | 状态 |
 |---|---|
 | 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 00:09:23，结果见 `acceptance_report.md`） |
-| 打包产物 | `dist/来时路.exe` 15,733,432 字节（15.0MB）；`release/来时路-v0.1.0-win64.zip` 15,560,580 字节（14.8MB）+ `SHA256SUMS.txt` |
+| 打包产物 | `dist/来时路.exe` 15,734,705 字节（15.0MB，SHA256 `2261c153…`）；`release/来时路-v0.1.0-win64.zip` 15,562,425 字节（14.8MB）+ `SHA256SUMS.txt` |
 | 部署 | 已复制到 `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe`（与 dist 哈希一致）并正在运行（onefile 引导进程 + 主进程共 2 个） |
 | 桌面快捷方式 | `%USERPROFILE%\OneDrive\Desktop\来时路.lnk`（桌面被 OneDrive 重定向） |
-| Git | 本地 `main` 共 9 个提交（截至本文档提交），最近功能提交 `3adafe5`，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633`，落后于 HEAD（其后还有 4 个功能提交 + 文档提交） |
+| Git | 本地 `main` 已提交全部功能与文档，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633`，落后于 HEAD（其后还有 4 个功能提交 + 若干文档提交） |
 | 待决策 | ① 字体子集 vs 完整字库 ② 是否推送 GitHub / 是否把 `v0.1.0` 标签移到 HEAD ③ exe 图标暂不改（用户明确说先不管） |
 
 ---
@@ -104,7 +104,8 @@
 - **渲染**：已**放弃** 2x 超采样位图 + `StretchBlt`/`HALFTONE` 缩回（效果糊、锯齿），改为 1x 物理像素直接绘制：圆角卡片、徽标、圆点、进度条、勾选标记走 `gdiplus.py` 矢量路径（抗锯齿 + HighQuality PixelOffset）；文本走 GDI `CreateFontW` + `CLEARTYPE_QUALITY`。验收 FR-15 静态断言源码**不含** `HALFTONE`/`StretchBlt`，**必须含** `gdiplus`/`CLEARTYPE_QUALITY`/`ensure_fonts`。
 - **字体**：`Laishilu Sans` 由用户提供的 `SourceHanSansSC-Regular-2.otf`（Regular）与系统 `C:\Windows\Fonts\NotoSansSC-VF.ttf` 经 fontTools `instantiateVariableFont`（wght 500/700）生成，统一改名后子集化（GB2312 6763 字 + ASCII + 拉丁 + 标点符号，约 8000 字，7.8MB），OFL 1.1。私有加载不装系统；生僻字由 Windows 自动回退。`build.py` 通过 `--add-data laishilu/fonts;laishilu/fonts` 打进 exe（exe 因此从 9.8MB 增至 15.0MB）。
 - **布局**：逻辑坐标（96dpi DIP）→ 物理像素乘 `_k = dpi_scale`；`compute_layout(w,h)`：内容区限宽 1440 居中、卡片区限高 640；`content_w >= 980` 宽屏两行（上 apps|games，下 categories|hourly|recent），窄屏三行（recent 通栏）；最小 860×640，默认 1120×760；`WS_OVERLAPPEDWINDOW` 可拖拽/最大化。
-- **主界面**：顶部品牌 + 状态胶囊 + 今日/本周/本月/今年；4 KPI（活跃时长/使用过的软件/游戏时长/空闲未计入）；软件使用排行 Top6（不含游戏）；**独立游戏排行榜** Top6（前台时长 + 平台标签）；分类占比；最近记录 6 条（进行中标注）；0–23 时柱状图；左下角自身时长胶囊；底部「打开年度报告 / 数据目录 / 设置」；5s 自动刷新。
+- **主界面**：顶部品牌 + 状态胶囊 + 今日/本周/本月/今年；4 KPI（活跃时长/使用过的软件/游戏时长/空闲未计入）；软件使用排行 Top6（不含游戏）；**独立游戏排行榜** Top6（前台时长 + 平台标签）；分类占比；最近记录 6 条（进行中标注）；0–23 时柱状图；左下角自身时长胶囊；底部「数据目录 / 设置」（年度报告只在托盘右键菜单）；5s 自动刷新（`_paint_sig()` 签名不变则不重绘，设置页不参与定时刷新）。
+- **防闪烁**：`_on_paint` 先画到缓存的离屏位图（`_backbuffer()`：`CreateCompatibleDC` + `CreateCompatibleBitmap`，按客户区物理尺寸缓存），整帧完成后一次 `BitBlt` 上屏；`_cleanup` 先 `_free_backbuffer()` 再 `_clear_fonts()`；`WM_DPICHANGED` 按系统建议矩形 `MoveWindow`。`_paint_count` 供验收断言「数据未变不重绘」。
 - **设置页**（同窗口，`view=settings`，右上角「← 返回主页面」action `back`）：开机自启开关 + 动态提示；数据位置 + 打开文件夹；存档位置 + 打开/更改（`SHBrowseForFolderW`）；重置数据（确认框写明新存档完整路径 → 归档为只读 `usage_reset_<YYYYMMDD-HHMMSS>.db`，重名加 `_2`，清空当前库保留设置类 meta）。
 - 自绘按钮命中区在 `win._hit_buttons`（action：`settings/back/autostart/open_data/change_archive/reset/report/dir`），tab 区在 `win._tab_rects`，测试用 `click_dashboard_action()` 在窗口线程内点击；`settings_texts` 暴露设置页当前文本供断言。
 - **GDI+ 与 GDI 混用**：每个图元单独 `CreateFromHDC → ... → DeleteGraphics`，不要长期持有 `Graphics` 跨 GDI 文本调用。
@@ -134,7 +135,7 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 
 ### Git 与 GitHub
 
-- 截至本文档共 9 个提交：`600f472` → `1dd2616` → `94b1633`(tag v0.1.0) → `2a22969` → `6a1ab49` → `090d978` → `3adafe5` → 交接文档相关提交（HEAD）。
+- 提交脉络：`600f472` → `1dd2616` → `94b1633`(tag v0.1.0) → `2a22969` → `6a1ab49` → `090d978` → `3adafe5`（GDI+ 矢量 + 内置字体 + 设置页整合）→ 之后是交接文档、防闪烁修复与全项目审查清理（HEAD，具体见 `git log`）。
 - **标签 `v0.1.0` 落后 HEAD**（仍指向 `94b1633`，其后有 4 个功能提交 + 文档提交）。推送前若要 release 与代码一致，先移动标签：`git tag -f v0.1.0 HEAD`（或发 v0.1.1 再打新标签）。
 - 无 remote、未推送。推送方式：GitHub 新建空仓库 `laishilu`（Public，不勾 README/.gitignore/license）→ 运行 `push_to_github.bat`（输入用户名）或手动 `git remote add origin https://github.com/<user>/laishilu.git && git push -u origin main && git push origin v0.1.0`。然后在 Releases 选 `v0.1.0` 上传 `release/来时路-v0.1.0-win64.zip` 与 `SHA256SUMS.txt`。
 - `.gitignore` 忽略：`build/`、`dist/`、`release/`、`*.spec`、`*.db*`、`*.log`、`*.miora`、`.workbuddy/`、`__pycache__/`。
@@ -168,7 +169,7 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - **Win32 细节**：`GetStockObject` 在 `gdi32`（不是 user32）；`GetTextFaceW` / `SetTextColor` 在 `gdi32`；`COLOR_BTNFACE = 15`；`FindWindowW` 找不到返回 `0` 而非 `None`；`GetTextExtentPoint32W` 在 `gdi32`。
 - **PyInstaller onefile**：运行时同时有引导进程 + 主进程两个同名 exe；数据不写安装目录，写 `%LOCALAPPDATA%\Laishilu`；`--add-data` 的源路径用 `;` 分隔。
 - **测试变量遮蔽**：曾出现 `tx, ty, tw, th, _ = win._tab_rects[3]` 覆盖线程变量 `th`，已改名 `tab_x...`。
-- **进程管理**：外部进程用 PowerShell 工具；不要在 Python 里 `subprocess` 调 `powershell`；Bash 里不要用 `&` 后台挂进程。
+- **进程管理**：外部进程用 PowerShell 工具；不要在 Python 里 `subprocess` 调 `powershell`；Bash 里不要用 `&` 后台挂进程。**关闭正在运行的实例**：`taskkill /IM 来时路.exe` 不能可靠让托盘隐藏窗口退出（实测进程仍在），需要 PowerShell `Stop-Process -Name 来时路 -Force`；强制结束会丢失最近 ≤30 秒未落库的会话（下一 tick 会重建会话，影响很小）。
 - **开发日志**：`.workbuddy/memory/2026-12-17.md` 按轮次记录了每项需求的实现细节与踩坑，继续开发时先追加记录。
 
 ---
@@ -194,6 +195,30 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - [x] 16/16 验收通过，结果已写入 `acceptance_report.md`
 - [x] exe 已打包、部署、桌面快捷方式可用、自启已按用户选择注册、托盘隐藏区正常
 - [x] 数据目录/存档目录/重置归档/年度报告逻辑已测
+- [x] 主界面防闪烁（离屏双缓冲 + 数据未变不重绘）、底部移除「打开年度报告」按钮（托盘保留）
 - [ ] （待用户）决定是否推送 GitHub，并处理 `v0.1.0` 标签位置
 - [ ] （待用户）决定字体子集是否换完整字库
 - [ ] （待用户）exe 图标是否重做
+
+---
+
+## 12. 2026-12-18 修复与全项目审查记录
+
+**用户反馈的两个问题**
+1. 主界面「时不时刷新一下」：原因是 `WM_TIMER` 每 5 秒无条件 `_invalidate()`，且 `WM_PAINT` 直接用 `BeginPaint` 的窗口 DC 逐图元绘制（先铺背景再画卡片/文字，耗时几十毫秒），肉眼能看到重绘过程。修复：① 离屏双缓冲（`_backbuffer()` 按客户区物理尺寸缓存内存位图，整帧画完一次 `BitBlt`）；② `_paint_sig()` 签名不变就不重绘（暂停/无变化时 0 重绘）；③ 设置页不参与定时刷新；④ 顺带处理 `WM_DPICHANGED`。验收新增：`CreateCompatibleDC`/`BitBlt` 静态断言、`_bb_size` 等于客户区物理尺寸、数据未变时 `WM_TIMER` 不增加 `_paint_count`。
+2. 底部「打开年度报告」按钮已移除（`_draw_footer` 只剩「数据目录 / 设置」；`_on_button` 去掉 `report` 分支；年度报告仍可从托盘右键打开）。`assets/dashboard.png` 已用新界面重抓。
+
+**全项目审查后做的清理（行为不变，验收仍 16/16）**
+- 删除死代码：`Collector.run_forever`（未被调用，后台循环在 `app._service_loop`）、`LaishiluApp.open_archive_dir`（设置页已自己打开存档目录）、`db.table_names`、`scheduler.py` 未使用的 `import time`、`_row_geom` 多余的 `dc` 参数。
+- 删除未使用配置项 `include_window_titles_in_report`（报告从未展示标题，避免误导）。
+- `scheduler._data_years` 改走 `storage.read()`（原来直接读 `storage.conn`，与采集线程并发时少一层锁保护）。
+- `storage.daily_backup` 的 gzip 改为先写 `.tmp-<name>.gz` 再 `os.replace`，避免异常中断留下半截备份被误认为已完成。
+- `tray.py`：`IS_WINDOWS` 写法统一为 `sys.platform`；去掉 `WM_LBUTTONDBLCLK` 分支（左键单击已打开主界面，双击会重复触发）。
+- `win32.py` 注释错字（工作station → 工作站）；`catalog.resolve_game` 避免对同一路径重复调用 `platform_from_path`；`settings_ui._choose_folder` 注明 `initial` 仅为接口兼容。
+
+**审查过、判断无需改动（避免过度优化）**
+- `gdiplus.py` 每个图元单独 `CreateFromHDC → Flush → DeleteGraphics`：帧内图元约 100 个，实测绘制耗时足够低，换成共享 `Graphics` 会破坏现有安全边界与验收断言，不改。
+- `dashboard` 复用 `build_report_data()` 会多算 `monthly/weekday/unknown` 三个仪表盘不用的聚合：每 5 秒多 3 条走索引的 SQL，可忽略，不改。
+- `catalog.sync()` 在 `catalog_url`/`lookup_url` 都为空时仍每 30 天写一条 `sync_log`（source=none）：行为无害，保留以便本地 `games.json` 回填历史仍会执行。
+- `collector.flush()` 对进行中会话按 `end-start` 写 `duration_sec`（不扣空闲）：空闲超过阈值会立刻收尾并记 `idle_sec`，与设计一致，不改。
+- `README` 未加 `HANDOVER.md` 到目录结构：release zip 只带 README，避免 zip 内 README 引用不存在的文件。

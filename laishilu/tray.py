@@ -20,7 +20,6 @@ WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
 WM_NULL = 0x0000
 WM_LBUTTONUP = 0x0202
-WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 WM_CONTEXTMENU = 0x007B
 
@@ -38,7 +37,7 @@ ID_SETTINGS = 5
 ID_SHOW_DASHBOARD = 6
 TRAY_CLASS_NAME = "LaishiluTrayWnd"
 
-IS_WINDOWS = __import__("sys").platform == "win32"
+IS_WINDOWS = sys.platform == "win32"
 
 if IS_WINDOWS:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -194,8 +193,7 @@ if IS_WINDOWS:
                     if ev in (WM_RBUTTONUP, WM_CONTEXTMENU):
                         self._show_menu()
                     elif ev == WM_LBUTTONUP:
-                        self._on_open_dashboard()
-                    elif ev == WM_LBUTTONDBLCLK:
+                        # 左键单击即打开主界面（双击时系统先发 LBUTTONUP，不再重复处理 DBLCLK）
                         self._on_open_dashboard()
                     return 0
                 if msg == WM_COMMAND:

@@ -12,7 +12,7 @@
   - 时间花在哪（分类占比堆叠条 + 图例）
   - 最近记录（所选区间内最新的会话）
   - 活跃时段分布（0–23 时柱状图）
-  - 底部：角落的「来时路自身」时长胶囊 + 统计区间 + 打开年度报告 / 数据目录 / 设置
+  - 底部：角落的「来时路自身」时长胶囊 + 统计区间 + 数据目录 / 设置
 
 设置页（同一个窗口内，右上角「← 返回主页面」）：
   - 开机自动启动开关 + 动态提示
@@ -305,6 +305,15 @@ if IS_WINDOWS:
     gdi32.SelectObject.restype = wt.HANDLE
     gdi32.DeleteObject.argtypes = [wt.HANDLE]
     gdi32.DeleteObject.restype = wt.BOOL
+    gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
+    gdi32.CreateCompatibleDC.restype = wt.HDC
+    gdi32.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.CreateCompatibleBitmap.restype = wt.HANDLE
+    gdi32.DeleteDC.argtypes = [wt.HDC]
+    gdi32.DeleteDC.restype = wt.BOOL
+    gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                             wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD]
+    gdi32.BitBlt.restype = wt.BOOL
     gdi32.CreateSolidBrush.argtypes = [ctypes.c_uint32]
     gdi32.CreateSolidBrush.restype = wt.HANDLE
     gdi32.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint32]
@@ -333,6 +342,7 @@ if IS_WINDOWS:
     WM_ERASEBKGND = 0x0014
     WM_SIZE = 0x0005
     WM_GETMINMAXINFO = 0x0024
+    WM_DPICHANGED = 0x02E0
     WM_TIMER = 0x0113
     WM_MOUSEMOVE = 0x0200
     WM_LBUTTONUP = 0x0202
@@ -343,6 +353,7 @@ if IS_WINDOWS:
     DT_NOPREFIX, DT_END_ELLIPSIS = 0x800, 0x8000
     TRANSPARENT = 1
     PS_SOLID = 0
+    SRCCOPY = 0x00CC0020
     SPI_GETWORKAREA = 0x0030
     IDC_ARROW = 32512
     DEFAULT_CHARSET = 1
@@ -436,6 +447,12 @@ if IS_WINDOWS:
             self._tab_rects: list = []
             self._hover_action: str | None = None
             self._timer = None
+            # 离屏双缓冲（整帧画完再一次 BitBlt 上屏，避免定时刷新时看到重绘过程）
+            self._bb_dc = None
+            self._bb_bmp = None
+            self._bb_old = None
+            self._bb_size = (0, 0)
+            self._paint_count = 0
             # 设置页状态
             self._autostart_checked = False
             self._data_dir: Path = Path(".")
@@ -555,6 +572,15 @@ if IS_WINDOWS:
                 return
             self.now, self.start_ts, self.end_ts, self.data = now, start, end, data
 
+        def _paint_sig(self):
+            """界面可见内容的状态签名：签名不变就不需要重绘。"""
+            session = getattr(getattr(self.controller, "collector", None), "session", None)
+            sid = session.get("id") if isinstance(session, dict) else None
+            hour = datetime.fromtimestamp(self.now).hour if self.now else -1
+            return (self.view, self.range_key, repr(self.data),
+                    bool(getattr(self.controller, "is_paused", False)), sid,
+                    hour if self.range_key == "today" else -1)
+
         # ------------------------------------------------------------ 消息
         def _on_message(self, hwnd, msg, wparam, lparam):
             if msg == WM_ERASEBKGND:
@@ -572,9 +598,17 @@ if IS_WINDOWS:
                 info.ptMinTrackSize.y = mh
                 return 0
             if msg == WM_TIMER:
-                if int(wparam) == TIMER_REFRESH:
+                # 只有主界面才定时刷新；数据 / 状态没变化时不重绘（暂停、无新会话时完全不闪）
+                if int(wparam) == TIMER_REFRESH and self.view == "dashboard":
+                    before = self._paint_sig()
                     self.refresh()
-                    self._invalidate()
+                    if self._paint_sig() != before:
+                        self._invalidate()
+                return 0
+            if msg == WM_DPICHANGED:
+                # 窗口拖到不同 DPI 的显示器：按系统建议的矩形调整窗口大小，下一次绘制自动按新 DPI 缩放
+                rc = ctypes.cast(lparam, ctypes.POINTER(wt.RECT)).contents
+                user32.MoveWindow(hwnd, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, True)
                 return 0
             if msg == WM_MOUSEMOVE:
                 self._on_mouse_move(lparam)
@@ -604,6 +638,35 @@ if IS_WINDOWS:
                     pass
             self._fonts.clear()
 
+        def _free_backbuffer(self) -> None:
+            if self._bb_dc:
+                try:
+                    if self._bb_old:
+                        gdi32.SelectObject(self._bb_dc, self._bb_old)
+                    if self._bb_bmp:
+                        gdi32.DeleteObject(self._bb_bmp)
+                    gdi32.DeleteDC(self._bb_dc)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._bb_dc = self._bb_bmp = self._bb_old = None
+            self._bb_size = (0, 0)
+
+        def _backbuffer(self, src_dc, w: int, h: int):
+            """按客户区物理尺寸缓存离屏位图，返回内存 DC；创建失败返回 None（退回直接绘制）。"""
+            if self._bb_dc and self._bb_size == (w, h):
+                return self._bb_dc
+            self._free_backbuffer()
+            dc = gdi32.CreateCompatibleDC(src_dc)
+            if not dc:
+                return None
+            bmp = gdi32.CreateCompatibleBitmap(src_dc, int(w), int(h))
+            if not bmp:
+                gdi32.DeleteDC(dc)
+                return None
+            self._bb_old = gdi32.SelectObject(dc, bmp)
+            self._bb_dc, self._bb_bmp, self._bb_size = dc, bmp, (w, h)
+            return dc
+
         def _cleanup(self, hwnd) -> None:
             global _active_window
             if self._timer:
@@ -612,6 +675,7 @@ if IS_WINDOWS:
                 except Exception:  # noqa: BLE001
                     pass
                 self._timer = None
+            self._free_backbuffer()
             self._clear_fonts()
             self.hwnd = None
             self._layout = {}
@@ -662,9 +726,7 @@ if IS_WINDOWS:
 
         def _on_button(self, action: str) -> None:
             try:
-                if action == "report":
-                    self.controller.open_report()
-                elif action == "dir":
+                if action == "dir":
                     self.controller.open_data_dir()
                 elif action == "settings":
                     self.set_view("settings")
@@ -794,7 +856,13 @@ if IS_WINDOWS:
                 self._dpi_scale = scale
                 self._k = scale
                 lw, lh = w / scale, h / scale
-                self._draw(hdc, lw, lh)
+                mem = self._backbuffer(hdc, w, h)
+                if mem:
+                    self._draw(mem, lw, lh)
+                    gdi32.BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY)
+                else:
+                    self._draw(hdc, lw, lh)
+                self._paint_count += 1
             finally:
                 user32.EndPaint(hwnd, ctypes.byref(ps))
 
@@ -992,7 +1060,7 @@ if IS_WINDOWS:
             self._text(dc, x, cy + 4, 20, 20, str(idx + 1), 11, 700,
                        (255, 255, 255) if top else C_ACCENT_DARK, "center", ellipsis=False)
 
-        def _row_geom(self, dc, x: float, w: float, pill_w: float = 50):
+        def _row_geom(self, x: float, w: float, pill_w: float = 50):
             """排行榜行内各元素横向位置：徽标 / 名称 / 标签 / 进度条 / 时长。"""
             inner_l = x + 20
             inner_r = x + w - 20
@@ -1021,7 +1089,7 @@ if IS_WINDOWS:
             if not rows:
                 self._empty(dc, x + 20, y + h / 2 - 12, w - 40, 24, empty_text)
                 return
-            g = self._row_geom(dc, x, w, pill_w=pill_of(rows[0])[1] if pill_of(rows[0]) else 50)
+            g = self._row_geom(x, w, pill_w=pill_of(rows[0])[1] if pill_of(rows[0]) else 50)
             max_val = max(value_key(it) for it in rows) or 1
             row_y = y + 44
             for i, it in enumerate(rows):
@@ -1191,8 +1259,8 @@ if IS_WINDOWS:
             bh = 28
             x0 = self._layout.get("x0", MARGIN)
             right = x0 + self._layout.get("content_w", w - 2 * MARGIN)
-            # 右侧按钮（从右向左排）
-            buttons = [("打开年度报告", "report"), ("数据目录", "dir"), ("设置", "settings")]
+            # 右侧按钮（从右向左排）；年度报告仍可从托盘右键菜单打开
+            buttons = [("数据目录", "dir"), ("设置", "settings")]
             bx_right = right
             rects = []
             for label, action in buttons:

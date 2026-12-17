@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -84,7 +83,8 @@ class Scheduler:
     # ------------------------------------------------------------ 内部
     def _data_years(self) -> list[int]:
         try:
-            row = self.storage.conn.execute("SELECT MIN(start_ts), MAX(start_ts) FROM usage_events").fetchone()
+            row = self.storage.read(
+                lambda conn: conn.execute("SELECT MIN(start_ts), MAX(start_ts) FROM usage_events").fetchone())
         except Exception:  # noqa: BLE001
             return []
         if not row or row[0] is None:

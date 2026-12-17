@@ -107,7 +107,7 @@ if IS_WINDOWS:
         return elapsed_ms / 1000.0
 
     def is_session_locked() -> bool:
-        """工作station 被锁定时，OpenInputDesktop 会失败（安全桌面）。"""
+        """工作站被锁定时，OpenInputDesktop 会失败（安全桌面）。"""
         hdesk = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
         if not hdesk:
             return True

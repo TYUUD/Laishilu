@@ -150,9 +150,13 @@ class Storage:
                 try:
                     self._backup_to(tmp)
                     if use_gzip:
-                        with open(tmp, "rb") as fin, gzip.open(final, "wb", compresslevel=6) as fout:
-                            shutil.copyfileobj(fin, fout)
-                        tmp.unlink(missing_ok=True)
+                        gz_tmp = backups_dir / f".tmp-{final.name}"
+                        try:
+                            with open(tmp, "rb") as fin, gzip.open(gz_tmp, "wb", compresslevel=6) as fout:
+                                shutil.copyfileobj(fin, fout)
+                            os.replace(gz_tmp, final)  # 写完再原子替换，避免留下半截备份
+                        finally:
+                            gz_tmp.unlink(missing_ok=True)
                     else:
                         os.replace(tmp, final)
                 finally:

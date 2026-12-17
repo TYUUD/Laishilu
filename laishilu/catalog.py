@@ -509,10 +509,17 @@ class Catalog:
             return None
         if p in self.games:
             name, plat = self.games[p]
-            return name, plat or (platform_from_path(low)[0] if platform_from_path(low) else None)
+            if not plat:
+                hit = platform_from_path(low)
+                plat = hit[0] if hit else None
+            return name, plat
         e = self.entries.get(p)
         if e and e.get("game_name"):
-            return e["game_name"], e.get("platform") or (platform_from_path(low)[0] if platform_from_path(low) else None)
+            plat = e.get("platform")
+            if not plat:
+                hit = platform_from_path(low)
+                plat = hit[0] if hit else None
+            return e["game_name"], plat
         if low:
             for prefix, name, plat in self.platform_dirs:
                 if low.startswith(prefix):

@@ -17,7 +17,6 @@ from __future__ import annotations
 import logging
 import os
 import threading
-import time
 
 from . import win32
 
@@ -292,14 +291,3 @@ class Collector:
             self._close_all_game_runs(now)
             self._active_prev = None
             self._fg_game_pid = None
-
-    # ------------------------------------------------------------ 后台线程
-    def run_forever(self, stop_event: threading.Event) -> None:
-        while not stop_event.is_set():
-            started = time.monotonic()
-            try:
-                self.tick()
-            except Exception:  # noqa: BLE001
-                log.exception("collector tick failed")
-            remain = self.poll_interval - (time.monotonic() - started)
-            stop_event.wait(max(0.05, remain))
