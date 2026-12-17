@@ -1,13 +1,15 @@
 """配置与路径管理。
 
 配置保存在数据目录下的 config.json，缺失的键自动使用默认值。
-数据目录优先级：显式参数 > 环境变量 LAISHILU_DATA_DIR > %LOCALAPPDATA%\\Laishilu。
+数据目录优先级：显式参数 > 环境变量 LAISHILU_DATA_DIR > exe 同级 data 目录（便携模式）
+> %LOCALAPPDATA%\Laishilu。
 """
 from __future__ import annotations
 
 import copy
 import json
 import os
+import sys
 from pathlib import Path
 
 APP_NAME = "Laishilu"
@@ -105,10 +107,24 @@ DEFAULT_CONFIG = {
 LEGACY_APP_NAME = "UsageTracker"  # v0.1 之前的内部代号，首次运行时自动迁移旧数据
 
 
+def portable_data_dir() -> Path | None:
+    """便携模式：打包成 exe 运行时，若 exe 同级存在 data 目录，就用它存数据。"""
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        cand = Path(sys.executable).resolve().parent / "data"
+    except OSError:
+        return None
+    return cand if cand.is_dir() else None
+
+
 def default_data_dir() -> Path:
     env = os.environ.get("LAISHILU_DATA_DIR")
     if env:
         return Path(env).expanduser()
+    portable = portable_data_dir()
+    if portable is not None:
+        return portable
     base = os.environ.get("LOCALAPPDATA")
     if base:
         new_dir = Path(base) / APP_NAME

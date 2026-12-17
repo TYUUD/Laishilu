@@ -299,3 +299,18 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - 验收 FR-15 静态断言更新：含 `fill_round_rect_grad`/`_backdrop`/`C_BG = `，**不含** `fill_radial_glow`/`C_GLASS`/`C_BG_FROM`/`_sheet(`；`gdiplus.py` 含 `GdipCreateLineBrush`、不含 `GdipCreatePathGradientFromPath`。**16/16 PASS**。
 - 截图核对：真实数据副本下默认 1120×760 与最小 860×700 的主界面、设置页均无裁剪/重叠；`assets/dashboard.png`、`assets/settings.png` 已更新。
 - 打包部署：exe 15,738,556 字节 SHA256 `3ddee28b…`，zip 15,566,443 字节 `14e9e04d…`；旧实例强制结束后部署重启。
+
+---
+
+## 18. 2026-12-18 01:50 迁移到 D 盘（便携数据目录）+ 修复桌面快捷方式
+
+**起因**：桌面快捷方式双击无反应。排查发现 `.lnk` 指向正确，但 `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe` 在 01:26 被删（目录清空、不在回收站），数据目录完好。用户随后要求程序不要放 C 盘，改到 D 盘。
+
+**实现**：
+- `laishilu/config.py`：新增 `portable_data_dir()`；数据目录优先级改为 **显式参数 > `LAISHILU_DATA_DIR` 环境变量 > exe 同级 `data` 目录（仅 `sys.frozen` 打包运行时） > `%LOCALAPPDATA%\Laishilu`**。`default_data_dir()` 里先查便携目录。
+- 重新打包：`dist/来时路.exe` 15,739,831 字节 SHA256 `2f0030a3…`，`release/来时路-v0.1.0-win64.zip` 15,567,759 字节；验收 16/16 PASS。
+- 迁移部署：`D:\Laishilu\来时路.exe` + `D:\Laishilu\data\`（原 C 盘 `usage.db`/`usage.db-wal`/`config.json`/`backups`/`logs`/`reports`/`archive` 完整复制，旧数据另打包为 `D:\Laishilu\_backup_C_data_20261218.zip`）；C 盘旧 `Programs\Laishilu\`、`AppData\Local\Laishilu\` 已清理。
+- 桌面快捷方式：新增 `scripts/make_shortcut.py`（ctypes 调 Shell COM `IShellLinkW` + `IPersistFile`，无需 pywin32/pylnk3；注意 Git Bash 传参会把反斜杠转成正斜杠，需在 Python 内用 `chr(92)` 拼路径），生成 `%USERPROFILE%\OneDrive\Desktop\来时路.lnk` → `D:\Laishilu\来时路.exe`（工作目录 `D:\Laishilu`）。
+- 开机自启：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Laishilu` 值改为 `"D:\Laishilu\来时路.exe" --background`。
+- 验证：经桌面快捷方式启动后进程路径为 `D:\Laishilu\来时路.exe`，主窗口「来时路 · 使用记录」出现，`D:\Laishilu\data\usage.db-wal` 持续更新，C 盘旧数据未被触碰（已删）。
+- 附：本机 Python 3.13 环境里 PyInstaller 需 `pip install pyinstaller`（本次重装，版本 6.22.3）。
