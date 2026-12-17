@@ -336,7 +336,7 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - `LICENSE` 版权人改为 GitHub 用户名 `TYUUD`；
 - `HANDOVER.md` 中本机用户目录统一替换为 `%USERPROFILE%`，删除对旧 git 用户名的提及；`scripts/make_fonts.py` 示例路径改为 `<字体所在目录>/...`；
 - 用 `git filter-branch --tree-filter + --env-filter` 重写全部历史提交：文本做同样替换，作者/提交者统一改为 `TYUUD <TYUUD@users.noreply.github.com>`；
-- `git push --force` 更新 `main` 与 `v0.1.0` 标签；重写前已 `git clone --mirror` 备份到 `D:\Laishilu\_backup_git_before_scrub.git`（仅本机，未上传）；
+- `git push --force` 更新 `main` 与 `v0.1.0` 标签；重写前先做了本地镜像备份，确认远端 20 个提交、`LICENSE`、`HANDOVER.md`、`scripts/make_fonts.py` 均无旧信息后已删除备份与临时脚本，并在本机执行 `git reflog expire --expire=now --all && git gc --prune=now` 清掉旧对象；
 - 仓库级与全局 git config 的 `user.name` / `user.email` 改为 `TYUUD` / `TYUUD@users.noreply.github.com`，避免以后提交再带上本机用户名。
 
 **注意**：GitHub 服务端回收前，旧提交对象（旧 SHA）理论上仍可能按旧 SHA 直接访问，但已没有任何分支、标签或页面链接指向它们；若非常在意，可在 GitHub 支持申请 GC。今后新提交均已使用 `TYUUD` 身份。
