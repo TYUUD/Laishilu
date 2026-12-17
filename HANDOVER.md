@@ -15,7 +15,7 @@
 | 打包产物 | `dist/来时路.exe` 15,733,432 字节（15.0MB）；`release/来时路-v0.1.0-win64.zip` 15,560,580 字节（14.8MB）+ `SHA256SUMS.txt` |
 | 部署 | 已复制到 `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe`（与 dist 哈希一致）并正在运行（onefile 引导进程 + 主进程共 2 个） |
 | 桌面快捷方式 | `%USERPROFILE%\OneDrive\Desktop\来时路.lnk`（桌面被 OneDrive 重定向） |
-| Git | 本地 `main` 共 7 个提交，HEAD `3adafe5`，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633` |
+| Git | 本地 `main` 共 9 个提交（截至本文档提交），最近功能提交 `3adafe5`，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633`，落后于 HEAD（其后还有 4 个功能提交 + 文档提交） |
 | 待决策 | ① 字体子集 vs 完整字库 ② 是否推送 GitHub / 是否把 `v0.1.0` 标签移到 HEAD ③ exe 图标暂不改（用户明确说先不管） |
 
 ---
@@ -134,8 +134,8 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 
 ### Git 与 GitHub
 
-- 当前 7 个提交：`600f472` → `1dd2616` → `94b1633`(tag v0.1.0) → `2a22969` → `6a1ab49` → `090d978` → `3adafe5`(HEAD)。
-- **标签 `v0.1.0` 落后 HEAD 4 个提交**。推送前若要 release 与代码一致，先移动标签：`git tag -f v0.1.0 HEAD`（或发 v0.1.1 再打新标签）。
+- 截至本文档共 9 个提交：`600f472` → `1dd2616` → `94b1633`(tag v0.1.0) → `2a22969` → `6a1ab49` → `090d978` → `3adafe5` → 交接文档相关提交（HEAD）。
+- **标签 `v0.1.0` 落后 HEAD**（仍指向 `94b1633`，其后有 4 个功能提交 + 文档提交）。推送前若要 release 与代码一致，先移动标签：`git tag -f v0.1.0 HEAD`（或发 v0.1.1 再打新标签）。
 - 无 remote、未推送。推送方式：GitHub 新建空仓库 `laishilu`（Public，不勾 README/.gitignore/license）→ 运行 `push_to_github.bat`（输入用户名）或手动 `git remote add origin https://github.com/<user>/laishilu.git && git push -u origin main && git push origin v0.1.0`。然后在 Releases 选 `v0.1.0` 上传 `release/来时路-v0.1.0-win64.zip` 与 `SHA256SUMS.txt`。
 - `.gitignore` 忽略：`build/`、`dist/`、`release/`、`*.spec`、`*.db*`、`*.log`、`*.miora`、`.workbuddy/`、`__pycache__/`。
 
