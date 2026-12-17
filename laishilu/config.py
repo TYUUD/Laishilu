@@ -2,7 +2,7 @@
 
 配置保存在数据目录下的 config.json，缺失的键自动使用默认值。
 数据目录优先级：显式参数 > 环境变量 LAISHILU_DATA_DIR > exe 同级 data 目录（便携模式）
-> %LOCALAPPDATA%\Laishilu。
+> %LOCALAPPDATA%\\Laishilu。
 """
 from __future__ import annotations
 

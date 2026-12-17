@@ -5,7 +5,7 @@
   python build.py --no-zip   # 只生成 exe
 
 依赖：pyinstaller（仅打包时需要）；图标生成需要 pillow（仅首次/改图标时需要）。
-生成的 exe 在 dist/来时路.exe，发布包在 release/来时路-v<版本>-win64.zip。
+生成的 exe 在 dist/来时路.exe，发布包在 release/Laishilu-v<版本>-win64.zip。
 """
 from __future__ import annotations
 
