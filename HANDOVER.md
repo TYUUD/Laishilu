@@ -314,3 +314,14 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - 开机自启：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Laishilu` 值改为 `"D:\Laishilu\来时路.exe" --background`。
 - 验证：经桌面快捷方式启动后进程路径为 `D:\Laishilu\来时路.exe`，主窗口「来时路 · 使用记录」出现，`D:\Laishilu\data\usage.db-wal` 持续更新，C 盘旧数据未被触碰（已删）。
 - 附：本机 Python 3.13 环境里 PyInstaller 需 `pip install pyinstaller`（本次重装，版本 6.22.3）。
+
+---
+
+## 19. 2026-12-18 02:10 首次推送到 GitHub（中英文双语文档）
+
+- 用户要求上传 GitHub 并「用中文和英文标注」，说明自己不会写代码、项目全部由 AI 完成。新增：`README.en.md`（完整英文说明，含 About 声明）、`README.md` 顶部「简体中文 | English」切换 + 中英双语「关于本项目」、`LICENSE`（MIT，Copyright 2026 TYUUD，字体仍为 SIL OFL 1.1）；README/英文 README 声明「作者不会写代码，全部由 AI（WorkBuddy）生成」。
+- 仓库：`https://github.com/TYUUD/Laishilu`（用户 GitHub 用户名 `TYUUD`）。`origin` = `https://github.com/TYUUD/Laishilu.git`，`main` 已推送，标签 `v0.1.0` 重新打到最新提交（annotated tag，force push）。
+- 认证：本机 Git Credential Manager 已有 GitHub 凭据（`git credential fill` 可取 40 位 token），推送与 API 均直接可用；首次 push 时 `git remote` 报仓库改名（大小写 `Laishilu`）。
+- Release：`v0.1.0 · 来时路首个公开版本 / First public release`（id `486814994`），附件 `Laishilu-v0.1.0-win64.zip`（15,568,720 字节，SHA256 `1ded78ec…`）与 `SHA256SUMS.txt`；仓库 description 中英双语、topics 9 个（windows/python/sqlite/time-tracker/usage-tracker/productivity/annual-report/desktop-app/local-first）。
+- 坑：GitHub 上传附件会丢掉中文文件名（`来时路-v0.1.0-win64.zip` 变成 `-v0.1.0-win64.zip`）→ `build.py` 发布包改名 `Laishilu-v<版本>-win64.zip`、内层目录 `Laishilu-v<版本>`，文档同步替换；发布包 zip 不再依赖中文名。
+- 文档：README「推到 GitHub」改为已上线地址 + 发新版本步骤；推送后工作区改动都要同步到 `D:\Laishilu\src`（用户可能切到该目录当工作区）。
