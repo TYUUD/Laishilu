@@ -77,6 +77,22 @@ if IS_WINDOWS:
     _gp.GdipDrawLines.restype = ctypes.c_int
     _gp.GdipFlush.argtypes = [_P, ctypes.c_int]
     _gp.GdipFlush.restype = ctypes.c_int
+    _gp.GdipCreateLineBrush.argtypes = [ctypes.POINTER(_PointF), ctypes.POINTER(_PointF),
+                                        _ARGB, _ARGB, ctypes.c_int, ctypes.POINTER(_P)]
+    _gp.GdipCreateLineBrush.restype = ctypes.c_int
+    _gp.GdipSetLineGammaCorrection.argtypes = [_P, wt.BOOL]
+    _gp.GdipSetLineGammaCorrection.restype = ctypes.c_int
+    _gp.GdipAddPathEllipse.argtypes = [_P, _REAL, _REAL, _REAL, _REAL]
+    _gp.GdipAddPathEllipse.restype = ctypes.c_int
+    _gp.GdipCreatePathGradientFromPath.argtypes = [_P, ctypes.POINTER(_P)]
+    _gp.GdipCreatePathGradientFromPath.restype = ctypes.c_int
+    _gp.GdipSetPathGradientCenterColor.argtypes = [_P, _ARGB]
+    _gp.GdipSetPathGradientCenterColor.restype = ctypes.c_int
+    _gp.GdipSetPathGradientSurroundColorsWithCount.argtypes = [
+        _P, ctypes.POINTER(_ARGB), ctypes.POINTER(ctypes.c_int)]
+    _gp.GdipSetPathGradientSurroundColorsWithCount.restype = ctypes.c_int
+    _gp.GdipGetPointCount.argtypes = [_P, ctypes.POINTER(ctypes.c_int)]
+    _gp.GdipGetPointCount.restype = ctypes.c_int
 
     _token: int | None = None
 
@@ -148,6 +164,95 @@ if IS_WINDOWS:
         _gp.GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0)
         _gp.GdipClosePathFigure(path)
         return path
+
+    def _line_brush(x1: float, y1: float, x2: float, y2: float, c1, c2):
+        p1 = _PointF(float(x1), float(y1))
+        p2 = _PointF(float(x2), float(y2))
+        b = _P()
+        if _gp.GdipCreateLineBrush(ctypes.byref(p1), ctypes.byref(p2), _argb(c1), _argb(c2),
+                                   0, ctypes.byref(b)) != 0 or not b:
+            return None
+        try:
+            _gp.GdipSetLineGammaCorrection(b, True)
+        except Exception:  # noqa: BLE001
+            pass
+        return b
+
+    def _stroke_path(gfx, path, outline, outline_w: float) -> None:
+        if outline is None or outline_w <= 0:
+            return
+        pen = _pen(outline, outline_w)
+        if pen is not None:
+            _gp.GdipDrawPath(gfx, pen, path)
+            _gp.GdipDeletePen(pen)
+
+    def fill_round_rect_grad(dc, x: float, y: float, w: float, h: float, r: float,
+                             c1, c2, x1: float, y1: float, x2: float, y2: float,
+                             outline=None, outline_w: float = 0.0) -> bool:
+        """抗锯齿圆角矩形（线性渐变填充，渐变方向由 (x1,y1)->(x2,y2) 给出，物理像素）。"""
+        if w <= 0 or h <= 0:
+            return False
+        gfx = _begin(dc)
+        if gfx is None:
+            return False
+        try:
+            brush = _line_brush(x1, y1, x2, y2, c1, c2)
+            if brush is None:
+                return False
+            path = _round_path(x, y, w, h, r) if r > 0.01 else None
+            if path is not None:
+                _gp.GdipFillPath(gfx, brush, path)
+            else:
+                _gp.GdipFillRectangle(gfx, brush, x, y, w, h)
+            _gp.GdipDeleteBrush(brush)
+            _stroke_path(gfx, path, outline, outline_w)
+            if path is not None:
+                _gp.GdipDeletePath(path)
+            _gp.GdipFlush(gfx, 1)
+            return True
+        finally:
+            _gp.GdipDeleteGraphics(gfx)
+
+    def fill_radial_glow(dc, cx: float, cy: float, rx: float, ry: float, color) -> bool:
+        """径向渐变光晕：中心为 color（可带 alpha），边缘同色但 alpha=0（物理像素）。"""
+        if rx <= 0 or ry <= 0:
+            return False
+        if len(color) >= 4:
+            rgb, a = tuple(color[:3]), int(color[3])
+        else:
+            rgb, a = tuple(color[:3]), 255
+        center = _argb((rgb[0], rgb[1], rgb[2], a))
+        edge = _argb((rgb[0], rgb[1], rgb[2], 0))
+        gfx = _begin(dc)
+        if gfx is None:
+            return False
+        try:
+            path = _P()
+            if _gp.GdipCreatePath(0, ctypes.byref(path)) != 0 or not path:
+                return False
+            try:
+                _gp.GdipAddPathEllipse(path, cx - rx, cy - ry, rx * 2.0, ry * 2.0)
+                _gp.GdipClosePathFigure(path)
+                brush = _P()
+                if _gp.GdipCreatePathGradientFromPath(path, ctypes.byref(brush)) != 0 or not brush:
+                    return False
+                try:
+                    _gp.GdipSetPathGradientCenterColor(brush, center)
+                    n = ctypes.c_int(0)
+                    _gp.GdipGetPointCount(path, ctypes.byref(n))
+                    cnt = max(1, int(n.value))
+                    arr = (_ARGB * cnt)(*([edge] * cnt))
+                    c2 = ctypes.c_int(cnt)
+                    _gp.GdipSetPathGradientSurroundColorsWithCount(brush, arr, ctypes.byref(c2))
+                    _gp.GdipFillPath(gfx, brush, path)
+                finally:
+                    _gp.GdipDeleteBrush(brush)
+                _gp.GdipFlush(gfx, 1)
+                return True
+            finally:
+                _gp.GdipDeletePath(path)
+        finally:
+            _gp.GdipDeleteGraphics(gfx)
 
     def fill_round_rect(dc, x: float, y: float, w: float, h: float, r: float, color,
                         outline=None, outline_w: float = 1.0) -> bool:
@@ -228,6 +333,13 @@ else:  # 非 Windows 占位
         return False
 
     def fill_round_rect(dc, x, y, w, h, r, color, outline=None, outline_w=1.0) -> bool:  # type: ignore[no-redef]
+        return False
+
+    def fill_round_rect_grad(dc, x, y, w, h, r, c1, c2, x1, y1, x2, y2,  # type: ignore[no-redef]
+                             outline=None, outline_w=0.0) -> bool:
+        return False
+
+    def fill_radial_glow(dc, cx, cy, rx, ry, color) -> bool:  # type: ignore[no-redef]
         return False
 
     def fill_ellipse(dc, x, y, w, h, color) -> bool:  # type: ignore[no-redef]

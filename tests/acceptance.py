@@ -1017,6 +1017,11 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("gdiplus", ui_src)
         self.assertIn("CLEARTYPE_QUALITY", ui_src)
         self.assertIn("ensure_fonts", ui_src)
+        # 新版视觉：渐变背景 + 柔光 + 白色面板 + 渐变徽标/进度条/柱状图
+        self.assertIn("fill_round_rect_grad", ui_src)
+        self.assertIn("fill_radial_glow", ui_src)
+        self.assertIn("_backdrop", ui_src)
+        self.assertIn("_sheet", ui_src)
         # 离屏双缓冲（整帧 BitBlt 上屏）+ 多显示器 DPI 变化处理；主界面不再有「打开年度报告」按钮（托盘保留）
         self.assertIn("CreateCompatibleDC", ui_src)
         self.assertIn("BitBlt", ui_src)
@@ -1027,6 +1032,8 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("GdipSetSmoothingMode", gp_src)
         self.assertIn("GdipFillPath", gp_src)
         self.assertIn("GdipDrawLines", gp_src)
+        self.assertIn("GdipCreateLineBrush", gp_src)
+        self.assertIn("GdipCreatePathGradientFromPath", gp_src)
         fonts_src = (ROOT / "laishilu" / "fonts.py").read_text(encoding="utf-8")
         self.assertIn("AddFontResourceExW", fonts_src)
         self.assertIn("Laishilu Sans", fonts_src)
