@@ -41,7 +41,7 @@
 
 ### 方式一：直接用打包好的 exe（推荐）
 
-1. 下载 Release 里的 `来时路-v0.1.0-win64.zip` 并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
+1. 下载 Release 里的 `Laishilu-v0.1.0-win64.zip` 并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
 2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口，启动后直接打开**软件内主界面**，看到已经记录的数据；
 3. **首次运行会弹出提示**：说明「随 Windows 开机自动启动」的含义并询问是 / 否，**默认按钮是「否」（高亮）**，直接回车不会误开。选「是」才写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）；选「否」则什么都不改，下次启动不再重复询问；
 4. 之后在主界面底部「设置」或托盘右键 →「设置…」里随时可以修改（设置页在主界面同一个窗口内，右上角「← 返回主页面」，见下图）。
@@ -276,24 +276,25 @@ demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 
 ```bat
 python -m pip install pyinstaller pillow   :: 仅打包时需要
-python build.py                            :: 生成 dist\来时路.exe 和 release\来时路-v0.1.0-win64.zip
+python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.1.0-win64.zip
 ```
 
 `build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.1.0），并生成 `release/SHA256SUMS.txt`。
 
 ## 推到 GitHub
 
-仓库已初始化并打好 `v0.1.0` 标签，只差一个远端。**最简单的方式**：先到 GitHub 新建一个名为 `laishilu` 的空仓库（不要勾选 README / .gitignore / license），然后双击项目根目录的 `push_to_github.bat`，按提示输入用户名即可（首次推送会弹出浏览器让你登录 GitHub）。
+本仓库已托管在 GitHub：[TYUUD/Laishilu](https://github.com/TYUUD/Laishilu)，发布页：[Releases · v0.1.0](https://github.com/TYUUD/Laishilu/releases/tag/v0.1.0)。首次公开时用的是 `push_to_github.bat`（或手动 `git remote add origin https://github.com/TYUUD/Laishilu.git` + `git push -u origin main` + `git push origin v0.1.0`）。
 
-也可以手动执行：
+发新版本的步骤：
 
 ```bat
-git remote add origin https://github.com/<你的用户名>/laishilu.git
-git push -u origin main
-git push origin v0.1.0
+python build.py                 :: 生成 dist\来时路.exe 与 release\Laishilu-v<版本>-win64.zip、SHA256SUMS.txt
+git add -A && git commit -m "release: v<版本>"
+git tag -a v<版本> -m "v<版本>"
+git push origin main && git push origin v<版本>
 ```
 
-然后在 GitHub 仓库页面 **Releases → Draft a new release**，选择标签 `v0.1.0`，把 `release/来时路-v0.1.0-win64.zip` 和 `release/SHA256SUMS.txt` 作为附件上传即可。
+然后在 GitHub 仓库页面 **Releases → Draft a new release**，选择新标签，把 `release/Laishilu-v<版本>-win64.zip` 和 `release/SHA256SUMS.txt` 作为附件上传即可。发布包里的 zip 文件名用英文（`Laishilu-…`），因为 GitHub 上传附件时会丢掉中文文件名。
 
 ## 版本记录
 

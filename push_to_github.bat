@@ -42,6 +42,6 @@ if errorlevel 1 (
 echo.
 echo 完成！仓库地址：https://github.com/%GHUSER%/laishilu
 echo 下一步：打开仓库 Releases -^> Draft a new release，选择标签 v0.1.0，
-echo 上传 release\来时路-v0.1.0-win64.zip 和 release\SHA256SUMS.txt。
+echo 上传 release\Laishilu-v0.1.0-win64.zip 和 release\SHA256SUMS.txt。
 echo.
 pause

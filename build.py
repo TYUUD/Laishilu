@@ -92,11 +92,11 @@ def build_exe() -> Path:
 
 def make_release(exe: Path) -> Path:
     RELEASE.mkdir(parents=True, exist_ok=True)
-    zip_path = RELEASE / f"{APP_NAME}-v{__version__}-win64.zip"
+    zip_path = RELEASE / f"Laishilu-v{__version__}-win64.zip"
     readme = ROOT / "README.md"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.write(exe, f"{APP_NAME}-v{__version__}/{APP_NAME}.exe")
-        zf.write(readme, f"{APP_NAME}-v{__version__}/README.md")
+        zf.write(exe, f"Laishilu-v{__version__}/{APP_NAME}.exe")
+        zf.write(readme, f"Laishilu-v{__version__}/README.md")
     digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
     exe_digest = hashlib.sha256(exe.read_bytes()).hexdigest()
     (RELEASE / "SHA256SUMS.txt").write_text(

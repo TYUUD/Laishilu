@@ -41,7 +41,7 @@
 
 ### Option 1: use the packaged exe (recommended) / 方式一：直接用打包好的 exe
 
-1. Download `来时路-v0.1.0-win64.zip` from Releases and extract it; put the exe in a fixed folder (e.g. `D:\Laishilu\`) and run it. If you move the exe later, re-save the autostart setting in Settings. / 下载 Release 里的压缩包并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行；之后移动 exe 需在设置里重新保存一次开机自启。
+1. Download `Laishilu-v0.1.0-win64.zip` from Releases and extract it; put the exe in a fixed folder (e.g. `D:\Laishilu\`) and run it. If you move the exe later, re-save the autostart setting in Settings. / 下载 Release 里的压缩包并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行；之后移动 exe 需在设置里重新保存一次开机自启。
 2. Double-click `来时路.exe` — no installer, no console window; the **in-app dashboard** opens with your recorded data. / 双击 `来时路.exe`，无安装向导、无控制台窗口，直接打开软件内主界面。
 3. On first launch a prompt explains "start automatically with Windows" and asks Yes / No, with **"否" (No) highlighted by default**. Only choosing Yes writes the current-user Run key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, no admin required). / 首次启动会弹窗询问是否开机自启，默认高亮「否」；选「是」才写入当前用户启动项，无需管理员权限。
 4. Change it anytime in the Settings page (bottom "设置" button) or tray right-click → "设置…".
@@ -247,7 +247,7 @@ demo/                       sample annual report generated from demo data
 
 ```bat
 python -m pip install pyinstaller pillow
-python build.py     :: produces dist\来时路.exe and release\来时路-v0.1.0-win64.zip
+python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.1.0-win64.zip
 ```
 
 `build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.1.0), and writes `release/SHA256SUMS.txt`.
