@@ -1,6 +1,6 @@
 # 来时路（Laishilu）交接文档
 
-> 更新：2026-12-18 00:15 · 版本 v0.1.0 · 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`
+> 更新：2026-12-18 00:30 · 版本 v0.1.0 · 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`
 > 面向：接手维护/继续开发的人（或下一次 AI 会话）。先读这一份，再按需看 `README.md`（用户向说明）与 `CHANGELOG.md`（变更记录）。
 
 ---
@@ -11,8 +11,8 @@
 
 | 项目 | 状态 |
 |---|---|
-| 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 00:09:23，结果见 `acceptance_report.md`） |
-| 打包产物 | `dist/来时路.exe` 15,734,705 字节（15.0MB，SHA256 `2261c153…`）；`release/来时路-v0.1.0-win64.zip` 15,562,425 字节（14.8MB）+ `SHA256SUMS.txt` |
+| 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 00:27:06，结果见 `acceptance_report.md`） |
+| 打包产物 | `dist/来时路.exe` 15,734,968 字节（15.0MB，SHA256 `c18966cd…`）；`release/来时路-v0.1.0-win64.zip` 15,562,559 字节（14.8MB）+ `SHA256SUMS.txt` |
 | 部署 | 已复制到 `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe`（与 dist 哈希一致）并正在运行（onefile 引导进程 + 主进程共 2 个） |
 | 桌面快捷方式 | `%USERPROFILE%\OneDrive\Desktop\来时路.lnk`（桌面被 OneDrive 重定向） |
 | Git | 本地 `main` 已提交全部功能与文档，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633`，落后于 HEAD（其后还有 4 个功能提交 + 若干文档提交） |
@@ -67,7 +67,7 @@
 | `laishilu/win32.py` | ctypes：前台窗口、`GetLastInputInfo` 空闲、锁屏（`OpenInputDesktop`）、进程列表、exe 版本信息、单实例互斥体 |
 | `laishilu/timesync.py` | NTP → HTTPS `Date` 头 → 本机时钟回退；只校准本工具时间基准，**不改系统时间**；写 `sync_log` |
 | `laishilu/catalog.py` | 识别库：内置名单 + `games.json` + Steam/Epic/WeGame 本地清单 + exe 版本信息 + 安装路径判断平台；30 天在线同步（下载目录 / 可选上传去重未知进程名，仅进程名）并回填历史 |
-| `laishilu/collector.py` | 前台会话状态机 + 空闲/锁屏/睡眠 + 后台游戏进程扫描（`game_runs`）；**忽略自身进程 `fg.pid == os.getpid()`**；会话 key 不含窗口标题 |
+| `laishilu/collector.py` | 前台会话状态机 + 空闲/锁屏/睡眠 + 后台游戏进程扫描（`game_runs`）；**自身进程 `fg.pid == os.getpid()` 以固定身份「来时路」记录**（只供左下角自身时长，统计里用 `report.NOT_SELF_SQL` 排除）；会话 key 不含窗口标题 |
 | `laishilu/storage.py` | 写入与刷新、每日 gzip 备份 + 轮转、跨年只读归档 `archive/usage_YYYY.db`、`next_reset_archive()` / `archive_and_reset()`（重置归档 + 清空 + 保留设置类 meta）、`Storage.read(fn)` 锁内只读查询 |
 | `laishilu/scheduler.py` | 每日备份、跨年归档、12/31 00:00 预览版、次年 1/1 00:05 完整版、错过时点补生成、**绝不覆盖** |
 | `laishilu/report.py` | SQL 聚合 + 单文件 HTML（内嵌 CSS/SVG、无脚本无外链）；`SELF_MATCH_SQL` / `NOT_SELF_SQL` 排除自身；`self_usage(conn,start,end)` 返回自身时长；重复生成另存 `_重生成_时间戳` |
@@ -87,7 +87,7 @@
 
 ## 5. 必须守住的规则（红线 / 不变量）
 
-1. **不统计自己**：主界面/设置页在前台不记「来时路」；历史自身记录不进任何统计、排行榜、最近记录与年度报告，只在主界面左下角胶囊显示自身时长。
+1. **不统计自己**：主界面/设置页在前台时，自身会话以固定身份「来时路」（`process_name` 为实际进程名，`category=other`）记录，**只**用于左下角「来时路自身」时长胶囊；自身记录不进任何统计、排行榜、最近记录与年度报告（靠 `report.NOT_SELF_SQL` / `SELF_MATCH_SQL` 统一排除，新增查询必须带上）。
 2. **自启绝不自动开启**：首次启动弹窗询问（`MB_DEFBUTTON2`，默认「否」），选「是」才写 HKCU Run；只问一次（meta `autostart_prompted=1`）；之后只在设置页开关。自启命令带 `--background`，不弹主界面。
 3. **不弹保存对话框、不覆盖已有报告/归档**：目标存在则跳过或另存带时间戳文件名；归档文件设只读。
 4. **无管理员权限**：只写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
@@ -196,6 +196,7 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - [x] exe 已打包、部署、桌面快捷方式可用、自启已按用户选择注册、托盘隐藏区正常
 - [x] 数据目录/存档目录/重置归档/年度报告逻辑已测
 - [x] 主界面防闪烁（离屏双缓冲 + 数据未变不重绘）、底部移除「打开年度报告」按钮（托盘保留）
+- [x] 「来时路自身」角落胶囊有数据：自身会话以固定身份「来时路」记录，统计 / 排行榜 / 最近记录 / 报告全部排除（FR-03 已覆盖）
 - [ ] （待用户）决定是否推送 GitHub，并处理 `v0.1.0` 标签位置
 - [ ] （待用户）决定字体子集是否换完整字库
 - [ ] （待用户）exe 图标是否重做
@@ -222,3 +223,16 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - `catalog.sync()` 在 `catalog_url`/`lookup_url` 都为空时仍每 30 天写一条 `sync_log`（source=none）：行为无害，保留以便本地 `games.json` 回填历史仍会执行。
 - `collector.flush()` 对进行中会话按 `end-start` 写 `duration_sec`（不扣空闲）：空闲超过阈值会立刻收尾并记 `idle_sec`，与设计一致，不改。
 - `README` 未加 `HANDOVER.md` 到目录结构：release zip 只带 README，避免 zip 内 README 引用不存在的文件。
+
+---
+
+## 13. 2026-12-18 修复「来时路自身」角落胶囊一直是 0 秒
+
+**现象**：主界面左下角胶囊「来时路自身 · 0 秒」始终不变。
+**根因**：`collector.py` 旧逻辑 `if not res.track or int(fg.pid or 0) == os.getpid(): self._close_session(now)` 直接丢弃自身窗口的会话，从不写入 `usage_events`，`report.self_usage()` 自然永远查不到数据（与「角落单独展示自身时长」的需求不一致）。
+**修复**：
+- `collector.tick()`：`fg.pid == os.getpid()` 时不再跳过，而是用固定身份 `Resolved(app_name=__app_name__("来时路"), category="other", track=True)` 正常走会话状态机（`process_name` 仍记实际进程名，如 `来时路.exe`）；仅 `not res.track` 才跳过。
+- 所有统计 / 排行榜 / 最近记录 / 年度报告仍通过 `report.SELF_MATCH_SQL` / `NOT_SELF_SQL`（`process_name IN ('来时路.exe','Laishilu.exe','laishilu.exe') OR app_name LIKE '来时路%'`）排除自身；`unknown_processes` 靠 `lower(app_name)=lower(process_name)` 不会把自身当未知进程上传。
+- 验收 FR-03 新增用例：`fg.pid == os.getpid()` 连续 20s → 库内一条 `("来时路", "来时路.exe", …, "other")`；`self_usage.active_sec == 20`、`kpis.active_sec == 0`、`top_apps` 与 `recent` 不含自身。
+- 重打包部署（exe 15,734,968 字节，SHA256 `c18966cd…`），实测新实例打开主界面约 30s 后库内出现 `来时路 来时路.exe 25 other`，`self_usage.active_sec = 25`，`top_apps` 无自身。
+- 注：自身时长与其它软件一样每 `flush_interval_sec`（30s）落库一次，界面 5s 刷新，所以胶囊数值约每 30 秒增长一次，属正常。

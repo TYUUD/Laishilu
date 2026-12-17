@@ -18,7 +18,8 @@ import logging
 import os
 import threading
 
-from . import win32
+from . import __app_name__, win32
+from .catalog import Resolved
 
 log = logging.getLogger("laishilu.collector")
 
@@ -125,9 +126,13 @@ class Collector:
             self._idle = False
 
             fg = self.backend.get_foreground_info()
-            res = self.catalog.resolve(fg.process_name, fg.exe_path, fg.window_title, fg.class_name, fg.pid)
-            # 不统计自己（主界面/设置窗口在前台时不该把「来时路」记成正在使用的软件）
-            if not res.track or int(fg.pid or 0) == os.getpid():
+            if int(fg.pid or 0) == os.getpid():
+                # 「来时路」自身：照常记录（供主界面左下角「来时路自身」时长），
+                # 但用固定身份，所有统计 / 排行榜 / 最近记录 / 报告都通过 report.NOT_SELF_SQL 整体排除
+                res = Resolved(app_name=__app_name__, category="other", track=True)
+            else:
+                res = self.catalog.resolve(fg.process_name, fg.exe_path, fg.window_title, fg.class_name, fg.pid)
+            if not res.track:
                 self._close_session(now)
                 self._active_prev = None
                 self._fg_game_pid = None

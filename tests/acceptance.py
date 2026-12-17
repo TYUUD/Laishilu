@@ -263,6 +263,28 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(evs[1][3], t0 + 25)
         self.assertEqual(evs[1][6], "communication")
 
+        # 「来时路」自身窗口在前台：照常记录（供左下角「来时路自身」时长），
+        # 但固定身份为「来时路」，所有统计 / 排行榜 / 最近记录都排除
+        from laishilu.dashboard_ui import build_dashboard_data
+        env2 = make_env()
+        env2.be.fg = win32.ForegroundInfo(
+            pid=os.getpid(), process_name="来时路.exe", exe_path=r"C:\Apps\来时路.exe",
+            window_title="来时路", class_name="LaishiluDashboardWnd")
+        t1 = env2.clock.t
+        env2.col.tick(t1)
+        for i in range(1, 5):
+            env2.clock.t = t1 + i * 5
+            env2.col.tick(env2.clock.t)
+        env2.col.stop(env2.clock.t)
+        ev = rows(env2.st.conn, "SELECT app_name, process_name, start_ts, end_ts, duration_sec, category FROM usage_events")
+        self.assertEqual(ev, [("来时路", "来时路.exe", t1, t1 + 20, 20, "other")])
+        got = build_dashboard_data(env2.st.conn, t1 - 3600, t1 + 3600)
+        self.assertEqual(got["self_usage"]["active_sec"], 20)
+        self.assertEqual(got["self_usage"]["sessions"], 1)
+        self.assertEqual(got["kpis"]["active_sec"], 0)
+        self.assertNotIn("来时路", [a["app_name"] for a in got["top_apps"]])
+        self.assertEqual(got["recent"], [])
+
     # ---------------------------------------------------------- FR-04
     def test_fr04_idle_not_active(self):
         env = make_env()
@@ -978,7 +1000,7 @@ class AcceptanceTests(unittest.TestCase):
         th.join(timeout=3)
         self.assertFalse(th.is_alive(), "主界面线程未退出")
 
-        # 4) 手动启动带主界面、自启带 --background；采集器不统计自己
+        # 4) 手动启动带主界面、自启带 --background；采集器识别自身进程并记为「来时路」（统计里排除）
         app_src = (ROOT / "laishilu" / "app.py").read_text(encoding="utf-8")
         self.assertIn("--background", app_src)
         self.assertIn("open_dashboard", app_src)
