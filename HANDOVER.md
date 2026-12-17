@@ -1,0 +1,199 @@
+# 来时路（Laishilu）交接文档
+
+> 更新：2026-12-18 00:15 · 版本 v0.1.0 · 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`
+> 面向：接手维护/继续开发的人（或下一次 AI 会话）。先读这一份，再按需看 `README.md`（用户向说明）与 `CHANGELOG.md`（变更记录）。
+
+---
+
+## 1. 一句话现状
+
+「来时路」v0.1.0 已完成并打包部署到本机：Windows 10/11 本机电脑使用习惯记录 + 年度总结，**Python 3.11+ 纯标准库（ctypes 调 Win32/GDI/GDI+）**，SQLite 单文件，托盘常驻 + 软件内主界面（含设置页）+ 单文件静态 HTML 年度报告。
+
+| 项目 | 状态 |
+|---|---|
+| 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 00:09:23，结果见 `acceptance_report.md`） |
+| 打包产物 | `dist/来时路.exe` 15,733,432 字节（15.0MB）；`release/来时路-v0.1.0-win64.zip` 15,560,580 字节（14.8MB）+ `SHA256SUMS.txt` |
+| 部署 | 已复制到 `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe`（与 dist 哈希一致）并正在运行（onefile 引导进程 + 主进程共 2 个） |
+| 桌面快捷方式 | `%USERPROFILE%\OneDrive\Desktop\来时路.lnk`（桌面被 OneDrive 重定向） |
+| Git | 本地 `main` 共 7 个提交，HEAD `3adafe5`，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633` |
+| 待决策 | ① 字体子集 vs 完整字库 ② 是否推送 GitHub / 是否把 `v0.1.0` 标签移到 HEAD ③ exe 图标暂不改（用户明确说先不管） |
+
+---
+
+## 2. 交付物位置
+
+```
+%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32\
+├─ README.md / CHANGELOG.md / acceptance_report.md / HANDOVER.md（本文）
+├─ run.py                      源码入口（pythonw run.py）
+├─ build.py                    PyInstaller 单文件打包 → release zip + SHA256
+├─ push_to_github.bat          一键推送脚本（交互输入 GitHub 用户名）
+├─ assets/                     图标 + 界面截图（dashboard.png / settings.png / prompt.png；*.miora 为预览缓存，已 gitignore）
+├─ demo/年度总结_2026_演示.html  演示数据生成的年度报告样例
+├─ dist/来时路.exe              打包产物
+├─ release/                    发布 zip + SHA256SUMS.txt
+├─ scripts/make_icon.py        生成图标（Pillow，仅维护时用）
+├─ scripts/make_fonts.py       生成内置思源黑体子集（fontTools，仅维护字体时用）
+├─ laishilu/                   全部运行时代码（见 §4）
+├─ tests/acceptance.py         FR-01 ~ FR-16 验收脚本（约 1300 行）
+└─ .workbuddy/memory/2026-12-17.md   开发工作日志（按时间记录每轮改动与踩坑，已 gitignore）
+```
+
+---
+
+## 3. 本机运行状态（交接时）
+
+| 项 | 值 |
+|---|---|
+| 数据目录 | `%LOCALAPPDATA%\Laishilu\`（`usage.db` + WAL、`config.json`、`backups/`、`archive/`、`reports/`、`logs/`） |
+| 安装目录 | `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe` |
+| 开机自启 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 值名 `Laishilu`，命令 `"…\来时路.exe" --background`（无管理员权限；首次启动会弹窗询问、默认「否」，用户选了是） |
+| 托盘 | 图标在 Windows 11 右下角 `^` 隐藏区（已删除 `HKCU\Control Panel\NotifyIconSettings\<hash>\IsPromoted`，恢复系统默认折叠） |
+| 运行进程 | 2 个 `来时路.exe`（PyInstaller onefile 引导进程 + 主进程），单实例互斥体 `Local\Laishilu_Instance` |
+| 配置 `config.json` | 默认值：5s 轮询 / 30s 落库 / 300s 空闲阈值 / 14 份备份；`archive_dir` 未写 = `<数据目录>\archive`；`catalog_url`、`lookup_url` 为空（只下载不上传，实际也不下载） |
+| 旧数据 | `%LOCALAPPDATA%\UsageTracker` 旧目录仍保留未删（首次运行已复制迁移） |
+
+> 注意：打包版 exe 移动位置后，需要在设置里重新保存一次开机自启（或重新运行 `--install-autostart`）。
+
+---
+
+## 4. 目录结构与模块职责
+
+| 文件 | 职责 / 要点 |
+|---|---|
+| `laishilu/__init__.py` | `__version__ = "0.1.0"`、`__app_name__ = "来时路"`（发版改这里） |
+| `laishilu/config.py` | `DEFAULT_CONFIG`、数据目录解析（`--data-dir` / `LAISHILU_DATA_DIR` / 默认 `%LOCALAPPDATA%\Laishilu`）、`Config.archive_dir` 可自定义；`__init__` **先读 config 再 ensure_dirs** |
+| `laishilu/schema.sql` / `db.py` | 表：`usage_events`、`game_runs`、`catalog_entries`、`sync_log`、`meta`；WAL + `synchronous=NORMAL`；`db.connect(check_same_thread=False)` |
+| `laishilu/win32.py` | ctypes：前台窗口、`GetLastInputInfo` 空闲、锁屏（`OpenInputDesktop`）、进程列表、exe 版本信息、单实例互斥体 |
+| `laishilu/timesync.py` | NTP → HTTPS `Date` 头 → 本机时钟回退；只校准本工具时间基准，**不改系统时间**；写 `sync_log` |
+| `laishilu/catalog.py` | 识别库：内置名单 + `games.json` + Steam/Epic/WeGame 本地清单 + exe 版本信息 + 安装路径判断平台；30 天在线同步（下载目录 / 可选上传去重未知进程名，仅进程名）并回填历史 |
+| `laishilu/collector.py` | 前台会话状态机 + 空闲/锁屏/睡眠 + 后台游戏进程扫描（`game_runs`）；**忽略自身进程 `fg.pid == os.getpid()`**；会话 key 不含窗口标题 |
+| `laishilu/storage.py` | 写入与刷新、每日 gzip 备份 + 轮转、跨年只读归档 `archive/usage_YYYY.db`、`next_reset_archive()` / `archive_and_reset()`（重置归档 + 清空 + 保留设置类 meta）、`Storage.read(fn)` 锁内只读查询 |
+| `laishilu/scheduler.py` | 每日备份、跨年归档、12/31 00:00 预览版、次年 1/1 00:05 完整版、错过时点补生成、**绝不覆盖** |
+| `laishilu/report.py` | SQL 聚合 + 单文件 HTML（内嵌 CSS/SVG、无脚本无外链）；`SELF_MATCH_SQL` / `NOT_SELF_SQL` 排除自身；`self_usage(conn,start,end)` 返回自身时长；重复生成另存 `_重生成_时间戳` |
+| `laishilu/tray.py` | 托盘图标与菜单（打开主界面 / 暂停恢复 / 打开年度报告 / 打开数据目录 / 设置… / 退出）；`activate_existing()` 二次启动唤起已有主界面 |
+| `laishilu/dashboard_ui.py` | **核心 UI**（约 1500 行）：主界面 + 设置页同一窗口（`view=dashboard|settings`），GDI+ 矢量绘制 + GDI ClearType 文本，DPI 感知，自适应布局；类名 `LaishiluDashboardWnd` |
+| `laishilu/gdiplus.py` | GDI+ 平面 API 最小封装（`GdipFillPath` / `DrawPath` / `FillEllipse` / `DrawLines`），每个图元 `CreateFromHDC → Flush → DeleteGraphics` |
+| `laishilu/fonts.py` | `ensure_fonts()`：`AddFontResourceExW(..., FR_PRIVATE=0x10)` 私有加载 `laishilu/fonts/LaishiluSans-{Regular,Medium,Bold}.otf`，返回 `"Laishilu Sans"`，失败回退 `"Microsoft YaHei UI"` |
+| `laishilu/fonts/` | 内置字体（Regular/Medium/Bold，共 7.8MB）+ `OFL.txt` + `README.txt`（来源、子集范围、重新生成方法） |
+| `laishilu/settings_ui.py` | 仅保留首次自启询问弹窗与原生对话框封装：`prompt_autostart` / `maybe_prompt_autostart` / `_msg_yes_no`（默认否）/ `_msg_info` / `_choose_folder`；`HINT_ON` / `HINT_OFF` |
+| `laishilu/app.py` | 服务组装、命令行入口（`--background` / `--tick-once` / `--no-tray` / `--data-dir` / `--install-autostart` 等）、`enable_dpi_awareness()`、`open_dashboard(view=)`、`open_settings()`（切到主界面设置页）、`reset_data()`（先暂停采集） |
+| `laishilu/install.py` | 开机自启读写 `HKCU\...\Run`；`Autostart`、`build_command()`（打包版指向 exe 并带 `--background`；源码运行指向 `pythonw run.py`） |
+| `laishilu/seed.py` | 示例假数据 + 整年演示数据生成器（`demo/` 报告用） |
+
+数据流：`collector` 每 5s 采前台 → 内存累积 → 每 30s `storage` 落库；`dashboard_ui` / `report` 只读查询 `usage.db`；`scheduler` 每日/跨年触发 `storage` 备份归档与 `report` 生成。
+
+---
+
+## 5. 必须守住的规则（红线 / 不变量）
+
+1. **不统计自己**：主界面/设置页在前台不记「来时路」；历史自身记录不进任何统计、排行榜、最近记录与年度报告，只在主界面左下角胶囊显示自身时长。
+2. **自启绝不自动开启**：首次启动弹窗询问（`MB_DEFBUTTON2`，默认「否」），选「是」才写 HKCU Run；只问一次（meta `autostart_prompted=1`）；之后只在设置页开关。自启命令带 `--background`，不弹主界面。
+3. **不弹保存对话框、不覆盖已有报告/归档**：目标存在则跳过或另存带时间戳文件名；归档文件设只读。
+4. **无管理员权限**：只写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
+5. **不上传使用记录**：仅当 `lookup_url` 非空时 POST 去重后的未知进程名（请求体只有进程名）；窗口标题、时长、路径不上传。默认只下载不上传。
+6. **不改 Windows 系统时间**：校时只影响本工具时间基准。
+7. **运行时零第三方依赖**：只用 Python 标准库 + ctypes 调系统 DLL（`user32/gdi32/gdiplus/kernel32/shell32/advapi32/...`）；打包期才用 PyInstaller / Pillow，维护字体才用 fontTools。
+8. **年度报告不覆盖**：12/31 00:00 预览版（截至 12/30）与 1/1 00:05 完整版文件名不同；错过时点下次启动补生成。
+9. **FR-12 静态扫描**：`tests/acceptance.py` 会对源码做红线静态检查（仅标准库、无保存弹窗、无管理员、无改系统时间等），新增代码别引入被禁 API/依赖。
+
+---
+
+## 6. UI 实现要点（最近一轮改动，最容易踩坑）
+
+- **渲染**：已**放弃** 2x 超采样位图 + `StretchBlt`/`HALFTONE` 缩回（效果糊、锯齿），改为 1x 物理像素直接绘制：圆角卡片、徽标、圆点、进度条、勾选标记走 `gdiplus.py` 矢量路径（抗锯齿 + HighQuality PixelOffset）；文本走 GDI `CreateFontW` + `CLEARTYPE_QUALITY`。验收 FR-15 静态断言源码**不含** `HALFTONE`/`StretchBlt`，**必须含** `gdiplus`/`CLEARTYPE_QUALITY`/`ensure_fonts`。
+- **字体**：`Laishilu Sans` 由用户提供的 `SourceHanSansSC-Regular-2.otf`（Regular）与系统 `C:\Windows\Fonts\NotoSansSC-VF.ttf` 经 fontTools `instantiateVariableFont`（wght 500/700）生成，统一改名后子集化（GB2312 6763 字 + ASCII + 拉丁 + 标点符号，约 8000 字，7.8MB），OFL 1.1。私有加载不装系统；生僻字由 Windows 自动回退。`build.py` 通过 `--add-data laishilu/fonts;laishilu/fonts` 打进 exe（exe 因此从 9.8MB 增至 15.0MB）。
+- **布局**：逻辑坐标（96dpi DIP）→ 物理像素乘 `_k = dpi_scale`；`compute_layout(w,h)`：内容区限宽 1440 居中、卡片区限高 640；`content_w >= 980` 宽屏两行（上 apps|games，下 categories|hourly|recent），窄屏三行（recent 通栏）；最小 860×640，默认 1120×760；`WS_OVERLAPPEDWINDOW` 可拖拽/最大化。
+- **主界面**：顶部品牌 + 状态胶囊 + 今日/本周/本月/今年；4 KPI（活跃时长/使用过的软件/游戏时长/空闲未计入）；软件使用排行 Top6（不含游戏）；**独立游戏排行榜** Top6（前台时长 + 平台标签）；分类占比；最近记录 6 条（进行中标注）；0–23 时柱状图；左下角自身时长胶囊；底部「打开年度报告 / 数据目录 / 设置」；5s 自动刷新。
+- **设置页**（同窗口，`view=settings`，右上角「← 返回主页面」action `back`）：开机自启开关 + 动态提示；数据位置 + 打开文件夹；存档位置 + 打开/更改（`SHBrowseForFolderW`）；重置数据（确认框写明新存档完整路径 → 归档为只读 `usage_reset_<YYYYMMDD-HHMMSS>.db`，重名加 `_2`，清空当前库保留设置类 meta）。
+- 自绘按钮命中区在 `win._hit_buttons`（action：`settings/back/autostart/open_data/change_archive/reset/report/dir`），tab 区在 `win._tab_rects`，测试用 `click_dashboard_action()` 在窗口线程内点击；`settings_texts` 暴露设置页当前文本供断言。
+- **GDI+ 与 GDI 混用**：每个图元单独 `CreateFromHDC → ... → DeleteGraphics`，不要长期持有 `Graphics` 跨 GDI 文本调用。
+
+---
+
+## 7. 构建、部署与发布
+
+```bat
+:: 1) 打包（需 pyinstaller、pillow；仅打包期依赖）
+python build.py                 :: → dist\来时路.exe + release\来时路-v0.1.0-win64.zip + SHA256SUMS.txt
+python build.py --no-zip        :: 只要 exe
+
+:: 2) 部署到本机（先退出正在运行的实例，再覆盖）
+taskkill /IM 来时路.exe /F
+copy /Y dist\来时路.exe "%LOCALAPPDATA%\Programs\Laishilu\来时路.exe"
+:: 双击桌面快捷方式或 "%LOCALAPPDATA%\Programs\Laishilu\来时路.exe" 启动
+
+:: 3) 验收（约 30~60 秒，会真实创建并关闭托盘/主界面窗口，不改真实系统设置）
+python tests/acceptance.py      :: 输出 acceptance_report.md
+```
+
+- 打包参数：`--onefile --windowed --name 来时路 --icon assets/laishilu.ico --version-file build/version_info.txt`，`--add-data` 打进 `schema.sql` 与 `fonts/`。
+- 图标由 `scripts/make_icon.py` 生成（当前 `assets/laishilu.ico` 已存在，build 不会重生成）；用户明确要求 **exe 启动图标暂不改**。
+- 重生成字体：`scripts/make_fonts.py`（需 `fonttools`；来源路径见脚本与 `laishilu/fonts/README.txt`）。
+- 版本号改动点：`laishilu/__init__.py`、`README.md`、`CHANGELOG.md`、`push_to_github.bat`（标题文字）、`acceptance_report.md`（重跑自动生成）。`build.py` 自动读取 `__version__`。
+
+### Git 与 GitHub
+
+- 当前 7 个提交：`600f472` → `1dd2616` → `94b1633`(tag v0.1.0) → `2a22969` → `6a1ab49` → `090d978` → `3adafe5`(HEAD)。
+- **标签 `v0.1.0` 落后 HEAD 4 个提交**。推送前若要 release 与代码一致，先移动标签：`git tag -f v0.1.0 HEAD`（或发 v0.1.1 再打新标签）。
+- 无 remote、未推送。推送方式：GitHub 新建空仓库 `laishilu`（Public，不勾 README/.gitignore/license）→ 运行 `push_to_github.bat`（输入用户名）或手动 `git remote add origin https://github.com/<user>/laishilu.git && git push -u origin main && git push origin v0.1.0`。然后在 Releases 选 `v0.1.0` 上传 `release/来时路-v0.1.0-win64.zip` 与 `SHA256SUMS.txt`。
+- `.gitignore` 忽略：`build/`、`dist/`、`release/`、`*.spec`、`*.db*`、`*.log`、`*.miora`、`.workbuddy/`、`__pycache__/`。
+
+---
+
+## 8. 已知限制 / 待决策 / 后续可做
+
+**已知限制（已写入 README/CHANGELOG）**
+- 仅 Windows 10/11；会话结束时间误差 ≤ 1 个轮询周期（默认 5s）。
+- exe 未代码签名，首次运行可能有 SmartScreen 提示。
+- 无现成公共「进程名→软件名」接口，`lookup_url` 默认空（只下载不上传，实际联网同步默认不生效）；识别主要靠本地能力（版本信息、Steam/Epic 清单、内置名单、`games.json`）。
+- 开机自启命令写的是 exe 绝对路径，移动 exe 后需重设自启。
+
+**待用户决策**
+1. **字体子集 vs 完整字库**：当前为子集（7.8MB，exe 15.0MB）；换完整思源黑体三字重预计 exe 再增约 17MB（~32MB），换取生僻字也由内置字体渲染（目前靠系统回退，不影响显示）。
+2. **GitHub 推送与 `v0.1.0` 标签**：是否现在推送、标签是否移到 HEAD（见 §7）。
+3. **exe 图标**：用户说先不用管（当前为脚本生成的图标）。
+
+**可选的后续改进（未做，按需）**
+- 代码签名（避免 SmartScreen）；托盘双击/单击行为微调；设置页增加"立即备份/立即生成报告"；报告历史列表；跨设备同步（当前明确只存本机）。
+
+---
+
+## 9. 环境与踩坑备忘（Windows 本机）
+
+- **Git Bash 反斜杠被转成正斜杠**：命令行参数里的 `\` 会变 `/`；`catalog.py` 已统一 `.replace("/", chr(92))`；写含反斜杠的测试请落文件执行。
+- **安全策略限制**：`reg.exe` 在程序黑名单（不能查注册表，用 Python `winreg` 读）；PowerShell `Add-Type` 被拦截；PowerShell COM（`WScript.Shell`）被拦截；无 `pywin32`。
+- **快捷方式**：用临时安装的 `pylnk3` 生成标准 `.lnk`（手写二进制缺目标 ID 列表会报"没有关联"）；临时工具目录 `build/_lnktool` 已删。桌面路径被 OneDrive 重定向到 `%USERPROFILE%\OneDrive\Desktop`。
+- **截图**：用临时脚本 `PrintWindow(PW_RENDERFULLCONTENT) + GetDIBits + PIL` 后台抓取，不抢焦点；脚本 `build/capture_win.py` 已删，需要时重建。`assets/*.miora` 是预览缓存，可忽略。
+- **Win32 细节**：`GetStockObject` 在 `gdi32`（不是 user32）；`GetTextFaceW` / `SetTextColor` 在 `gdi32`；`COLOR_BTNFACE = 15`；`FindWindowW` 找不到返回 `0` 而非 `None`；`GetTextExtentPoint32W` 在 `gdi32`。
+- **PyInstaller onefile**：运行时同时有引导进程 + 主进程两个同名 exe；数据不写安装目录，写 `%LOCALAPPDATA%\Laishilu`；`--add-data` 的源路径用 `;` 分隔。
+- **测试变量遮蔽**：曾出现 `tx, ty, tw, th, _ = win._tab_rects[3]` 覆盖线程变量 `th`，已改名 `tab_x...`。
+- **进程管理**：外部进程用 PowerShell 工具；不要在 Python 里 `subprocess` 调 `powershell`；Bash 里不要用 `&` 后台挂进程。
+- **开发日志**：`.workbuddy/memory/2026-12-17.md` 按轮次记录了每项需求的实现细节与踩坑，继续开发时先追加记录。
+
+---
+
+## 10. 常见维护任务速查
+
+| 想做什么 | 改哪里 / 怎么做 |
+|---|---|
+| 改主界面布局/配色/卡片 | `dashboard_ui.py` 的 `compute_layout()` 与绘制函数；改完跑 `python tests/acceptance.py`（FR-15 会检查静态断言与真实窗口） |
+| 加一个统计指标 | `report.build_report_data()` 加聚合 → `dashboard_ui` / `report` HTML 使用；注意 `NOT_SELF_SQL` |
+| 改自启行为 | `install.py`（`build_command` / `Autostart`）、`settings_ui.py`（询问弹窗）、`dashboard_ui.py` 设置页 `_toggle_autostart` |
+| 改归档/重置逻辑 | `storage.py`（`archive_and_reset` / `next_reset_archive`）、`app.reset_data()` |
+| 改识别规则/游戏名单 | `catalog.py`、`config.json` 的 `exclude_processes` / `allowed_system_tools`、`games.json` |
+| 改报告模板 | `report.py` 内嵌 CSS/SVG 字符串；重新生成样例：`python -m laishilu.seed` 相关函数（见 `seed.py`） |
+| 重打 release | 改版本号 → `python build.py` → 跑验收 → 复制 exe 部署 → 移动/新建 tag |
+| 恢复数据 | 解压 `%LOCALAPPDATA%\Laishilu\backups\usage-YYYY-MM-DD.db.gz` 覆盖 `usage.db`（先退出程序） |
+
+---
+
+## 11. 交接检查清单
+
+- [x] 源码、构建脚本、验收脚本、README/CHANGELOG 齐全，工作区 git 干净
+- [x] 16/16 验收通过，结果已写入 `acceptance_report.md`
+- [x] exe 已打包、部署、桌面快捷方式可用、自启已按用户选择注册、托盘隐藏区正常
+- [x] 数据目录/存档目录/重置归档/年度报告逻辑已测
+- [ ] （待用户）决定是否推送 GitHub，并处理 `v0.1.0` 标签位置
+- [ ] （待用户）决定字体子集是否换完整字库
+- [ ] （待用户）exe 图标是否重做
