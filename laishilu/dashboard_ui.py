@@ -153,17 +153,27 @@ C_GAME = CAT_RGB["game"]
 
 # 逻辑尺寸（96 dpi 下的像素；实际按窗口 DPI 缩放）
 DEFAULT_W, DEFAULT_H = 1120, 760
-MIN_W, MIN_H = 860, 640
+MIN_W, MIN_H = 860, 700
 MARGIN = 24
 GAP = 16
-KPI_Y, KPI_H = 66, 86
+KPI_Y, KPI_H = 66, 92
 FOOTER_H = 44
 WIDE_MIN_CONTENT = 980  # 内容区宽度 >= 此值用宽屏布局（两行），否则用紧凑布局（三行）
 MAX_CONTENT_W = 1440   # 超大窗口（最大化）时内容区最大宽度，居中显示
 MAX_GRID_H = 640       # 卡片区最大高度，多余高度上下留白居中
 SETTINGS_MAX_W = 880   # 设置页内容区最大宽度
 TAB_W, TAB_H, TAB_CONT_W, TAB_CONT_H = 62, 30, 254, 30
-STATUS_W, STATUS_H = 100, 30
+STATUS_W, STATUS_H = 108, 30
+
+# 字体大小档位：小 = 原始字号；中（默认）= 整体放大一档；大 = 再大一档
+FONT_SIZE_TABS = [("small", "小"), ("medium", "中"), ("large", "大")]
+FONT_SIZE_SCALE = {"small": 1.0, "medium": 1.12, "large": 1.24}
+DEFAULT_FONT_SIZE = "medium"
+
+
+def font_scale(key: str) -> float:
+    """字体大小档位对应的整体缩放系数（未知值回退默认「中」）。"""
+    return FONT_SIZE_SCALE.get(key, FONT_SIZE_SCALE[DEFAULT_FONT_SIZE])
 
 WINDOW_TITLE = "来时路 · 使用记录"
 CLASS_NAME = "LaishiluDashboardWnd"
@@ -440,6 +450,8 @@ if IS_WINDOWS:
             self.end_ts: int = 0
             self._fonts: dict = {}
             self._font_k = 1.0
+            self._font_size: str = self._load_font_size()
+            self._fs: float = font_scale(self._font_size)   # 字体大小档位缩放
             self._k = 1.0            # 逻辑坐标 -> 物理像素 的缩放
             self._dpi_scale = 1.0
             self._layout: dict = {}
@@ -572,6 +584,15 @@ if IS_WINDOWS:
                 return
             self.now, self.start_ts, self.end_ts, self.data = now, start, end, data
 
+        def _load_font_size(self) -> str:
+            raw = ""
+            if self.config is not None:
+                try:
+                    raw = str(self.config.get("ui_font_size", DEFAULT_FONT_SIZE) or "")
+                except Exception:  # noqa: BLE001
+                    raw = ""
+            return raw if raw in FONT_SIZE_SCALE else DEFAULT_FONT_SIZE
+
         def _paint_sig(self):
             """界面可见内容的状态签名：签名不变就不需要重绘。"""
             session = getattr(getattr(self.controller, "collector", None), "session", None)
@@ -579,7 +600,7 @@ if IS_WINDOWS:
             hour = datetime.fromtimestamp(self.now).hour if self.now else -1
             return (self.view, self.range_key, repr(self.data),
                     bool(getattr(self.controller, "is_paused", False)), sid,
-                    hour if self.range_key == "today" else -1)
+                    hour if self.range_key == "today" else -1, self._font_size)
 
         # ------------------------------------------------------------ 消息
         def _on_message(self, hwnd, msg, wparam, lparam):
@@ -742,10 +763,28 @@ if IS_WINDOWS:
                     self._change_archive_dir()
                 elif action == "reset":
                     self._do_reset()
+                elif action.startswith("font:"):
+                    self._set_font_size(action.split(":", 1)[1])
             except Exception:  # noqa: BLE001
                 log.exception("dashboard button %s failed", action)
 
         # ------------------------------------------------------------ 设置页动作
+        def _set_font_size(self, key: str) -> None:
+            """切换字体大小档位：立即生效（清字体缓存重绘）并保存到 config.json。"""
+            if key not in FONT_SIZE_SCALE:
+                return
+            self._font_size = key
+            self._fs = font_scale(key)
+            self._clear_fonts()
+            if self.config is not None:
+                try:
+                    if str(self.config.get("ui_font_size", "")) != key:
+                        self.config.set("ui_font_size", key)
+                        self.config.save()
+                except Exception:  # noqa: BLE001
+                    log.exception("save ui_font_size failed")
+            self._invalidate()
+
         def _toggle_autostart(self) -> None:
             new = not self._autostart_checked
             try:
@@ -871,7 +910,7 @@ if IS_WINDOWS:
             if abs(self._font_k - self._k) > 1e-6:
                 self._clear_fonts()
                 self._font_k = self._k
-            dev = max(1, int(round(int(px) * self._k)))
+            dev = max(1, int(round(int(px) * self._fs * self._k)))
             key = (dev, int(weight))
             f = self._fonts.get(key)
             if f is None:
@@ -1009,9 +1048,9 @@ if IS_WINDOWS:
         def _draw_header(self, dc, w: float) -> None:
             x0 = self._layout.get("x0", MARGIN)
             content_w = self._layout.get("content_w", w - 2 * MARGIN)
-            self._text(dc, x0, 14, 140, 34, "来时路", 22, 700, C_TEXT, ellipsis=False)
+            self._text(dc, x0, 14, 140, 38, "来时路", 22, 700, C_TEXT, ellipsis=False)
             tw = self._tw(dc, "来时路", 22, 700)
-            self._text(dc, x0 + tw + 12, 16, 240, 30, "记录你走过的每一步", 12, 400, C_FAINT,
+            self._text(dc, x0 + tw + 12, 18, 240, 30, "记录你走过的每一步", 12, 400, C_FAINT,
                        ellipsis=False)
 
             status_x = x0 + content_w - STATUS_W
@@ -1048,16 +1087,16 @@ if IS_WINDOWS:
             ]
             for (x, y, w, h), (label, value, sub) in zip(self._layout["kpis"], items):
                 self._card(dc, x, y, w, h)
-                self._text(dc, x + 18, y + 11, w - 36, 18, label, 12, 400, C_SUB, ellipsis=False)
-                self._text(dc, x + 18, y + 30, w - 36, 32, value, 23, 700, C_TEXT, ellipsis=False)
-                self._text(dc, x + 18, y + 62, w - 36, 16, sub, 11, 400, C_FAINT)
+                self._text(dc, x + 18, y + 10, w - 36, 20, label, 12, 400, C_SUB, ellipsis=False)
+                self._text(dc, x + 18, y + 29, w - 36, 38, value, 23, 700, C_TEXT, ellipsis=False)
+                self._text(dc, x + 18, y + 66, w - 36, 18, sub, 11, 400, C_FAINT)
 
         # ------------------------------------------------------------ 排行榜通用行
         def _rank_badge(self, dc, x, cy, idx: int, color=None) -> None:
             base = color or C_ACCENT
             top = idx < 3
-            self._fill(dc, x, cy + 4, 20, 20, 6, base if top else C_ACCENT_SOFT)
-            self._text(dc, x, cy + 4, 20, 20, str(idx + 1), 11, 700,
+            self._fill(dc, x, cy + 5, 20, 20, 6, base if top else C_ACCENT_SOFT)
+            self._text(dc, x, cy + 5, 20, 20, str(idx + 1), 11, 700,
                        (255, 255, 255) if top else C_ACCENT_DARK, "center", ellipsis=False)
 
         def _row_geom(self, x: float, w: float, pill_w: float = 50):
@@ -1083,7 +1122,7 @@ if IS_WINDOWS:
                        accent=None, pill_ellipsis: bool = False) -> None:
             x, y, w, h = rect
             self._card(dc, x, y, w, h)
-            rows_fit = max(1, int((h - 46 - 10) // 28))
+            rows_fit = max(1, int((h - 46 - 10) // 30))
             rows = items[:min(TOP_APPS, rows_fit)]
             self._card_title(dc, x, y, w, title, sub.format(n=len(rows)) if rows else sub.split(" · ")[0])
             if not rows:
@@ -1093,9 +1132,9 @@ if IS_WINDOWS:
             max_val = max(value_key(it) for it in rows) or 1
             row_y = y + 44
             for i, it in enumerate(rows):
-                cy = row_y + i * 28
+                cy = row_y + i * 30
                 self._rank_badge(dc, x + 20, cy, i, accent)
-                self._text(dc, g["name_x"], cy, g["name_w"], 28, str(it.get("name", "")),
+                self._text(dc, g["name_x"], cy, g["name_w"], 30, str(it.get("name", "")),
                            13, name_weight, C_TEXT)
                 val = value_key(it)
                 color = color_of(it)
@@ -1103,15 +1142,15 @@ if IS_WINDOWS:
                 if g["pill_x"] is not None and pinfo:
                     label, pw = pinfo
                     px = g["pill_x"] + g["pill_w"] - pw
-                    self._fill(dc, px, cy + 5, pw, 18, 9, C_PILL_BG)
-                    self._text(dc, px, cy + 5, pw, 18, label, 10, 400, C_PILL_FG, "center",
+                    self._fill(dc, px, cy + 6, pw, 18, 9, C_PILL_BG)
+                    self._text(dc, px, cy + 6, pw, 18, label, 10, 400, C_PILL_FG, "center",
                                ellipsis=pill_ellipsis)
                 if g["bar_w"] >= 20:
-                    self._fill(dc, g["bar_x"], cy + 10, g["bar_w"], 8, 4, C_TRACK)
+                    self._fill(dc, g["bar_x"], cy + 11, g["bar_w"], 8, 4, C_TRACK)
                     bw = int(round(g["bar_w"] * val / max_val))
                     if val > 0 and bw > 0:
-                        self._fill(dc, g["bar_x"], cy + 10, max(6, bw), 8, 4, color)
-                self._text(dc, g["dur_x"], cy, g["dur_w"], 28, fmt_short(val), 12, 400, C_SUB, "right")
+                        self._fill(dc, g["bar_x"], cy + 11, max(6, bw), 8, 4, color)
+                self._text(dc, g["dur_x"], cy, g["dur_w"], 30, fmt_short(val), 12, 400, C_SUB, "right")
 
         def _draw_apps(self, dc) -> None:
             apps = [{"name": a["app_name"], "category": a["category"] or "other",
@@ -1174,7 +1213,7 @@ if IS_WINDOWS:
                     color = CAT_RGB.get(c["category"], C_SUB)
                     self._fill(dc, cur, by, seg, bh, min(4, seg // 2), color)
                 cur += seg + gap
-            row_h = 22
+            row_h = 24
             rows_fit = max(1, int((h - 78 - 4) // row_h))
             row_y = y + 78
             for i, c in enumerate(cats[:min(6, rows_fit)]):
@@ -1182,7 +1221,7 @@ if IS_WINDOWS:
                 cat = c["category"] or "other"
                 color = CAT_RGB.get(cat, C_SUB)
                 pct = c["active_sec"] / total * 100
-                self._fill(dc, x + 20, ry + 6, 10, 10, 3, color)
+                self._fill(dc, x + 20, ry + 7, 10, 10, 3, color)
                 self._text(dc, x + 36, ry, 104, row_h, CATEGORIES.get(cat, cat), 12, 400, C_BODY,
                            ellipsis=False)
                 self._text(dc, x + 140, ry, w - 160, row_h,
@@ -1191,7 +1230,7 @@ if IS_WINDOWS:
         def _draw_recent(self, dc) -> None:
             x, y, w, h = self._layout["recent"]
             self._card(dc, x, y, w, h)
-            rows_fit = max(1, int((h - 44 - 10) // 26))
+            rows_fit = max(1, int((h - 44 - 10) // 28))
             rows = (self.data.get("recent") or [])[:min(RECENT_LIMIT, rows_fit)]
             self._card_title(dc, x, y, w, "最近记录",
                              f"所选区间内最新 {len(rows)} 条" if rows else "所选区间内最新记录")
@@ -1209,18 +1248,18 @@ if IS_WINDOWS:
             if isinstance(session, dict):
                 current_id = session.get("id")
             for i, ev in enumerate(rows):
-                cy = row_y + i * 26
+                cy = row_y + i * 28
                 dt = datetime.fromtimestamp(ev["start_ts"])
                 tstr = dt.strftime("%H:%M") if self.range_key == "today" else dt.strftime("%m-%d %H:%M")
-                self._text(dc, x + 20, cy, t_w, 26, tstr, 11, 400, C_FAINT, ellipsis=False)
+                self._text(dc, x + 20, cy, t_w, 28, tstr, 11, 400, C_FAINT, ellipsis=False)
                 cat = ev["category"] or "other"
-                self._dot(dc, x + 20 + t_w + 8, cy + 9, 8, CAT_RGB.get(cat, C_SUB))
-                self._text(dc, name_x, cy, name_w, 26, ev["app_name"], 12, 400, C_TEXT)
+                self._dot(dc, x + 20 + t_w + 8, cy + 10, 8, CAT_RGB.get(cat, C_SUB))
+                self._text(dc, name_x, cy, name_w, 28, ev["app_name"], 12, 400, C_TEXT)
                 if current_id is not None and ev.get("id") == current_id:
-                    self._text(dc, dur_x, cy, dur_w, 26, "进行中", 11, 600, C_GREEN_DARK, "right",
+                    self._text(dc, dur_x, cy, dur_w, 28, "进行中", 11, 600, C_GREEN_DARK, "right",
                                ellipsis=False)
                 else:
-                    self._text(dc, dur_x, cy, dur_w, 26, fmt_short(ev["duration_sec"]), 12, 400,
+                    self._text(dc, dur_x, cy, dur_w, 28, fmt_short(ev["duration_sec"]), 12, 400,
                                C_SUB, "right")
 
         def _draw_hourly(self, dc) -> None:
@@ -1251,7 +1290,7 @@ if IS_WINDOWS:
                 self._fill(dc, bx, base - bh, bw, bh, 2, color)
             for hh in range(0, 24, 3):
                 cx = inner_x + (hh + 0.5) * slot
-                self._text(dc, cx - 12, base + 7, 24, 14, str(hh), 10, 400, C_FAINT, "center",
+                self._text(dc, cx - 12, base + 6, 24, 16, str(hh), 10, 400, C_FAINT, "center",
                            ellipsis=False)
 
         def _draw_footer(self, dc, w: float, h: float) -> None:
@@ -1304,9 +1343,9 @@ if IS_WINDOWS:
             rects: list = []
 
             # 顶栏：品牌 + 副标题 + 右上角「← 返回主页面」
-            self._text(dc, x0, 14, 140, 34, "来时路", 22, 700, C_TEXT, ellipsis=False)
+            self._text(dc, x0, 14, 140, 38, "来时路", 22, 700, C_TEXT, ellipsis=False)
             tw = self._tw(dc, "来时路", 22, 700)
-            self._text(dc, x0 + tw + 12, 16, 200, 30, "设置", 12, 400, C_FAINT, ellipsis=False)
+            self._text(dc, x0 + tw + 12, 18, 200, 30, "设置", 12, 400, C_FAINT, ellipsis=False)
             back_label = "← 返回主页面"
             back_w = self._tw(dc, back_label, 12, 600) + 30
             rects.append(self._button(dc, x0 + content_w - back_w, 21, back_w, 32, back_label, "back"))
@@ -1336,11 +1375,12 @@ if IS_WINDOWS:
                 "data_path": str(self._data_dir),
                 "archive_path": str(self._archive_dir),
                 "autostart_hint": hint,
+                "font_size": self._font_size,
             }
 
             # 2) 数据位置
-            y += h1 + 14
-            h2 = 108.0
+            y += h1 + 12
+            h2 = 104.0
             self._card(dc, x0, y, content_w, h2)
             self._text(dc, x0 + 22, y + 14, content_w - 44, 24, "数据位置", 15, 700, C_TEXT,
                        ellipsis=False)
@@ -1353,8 +1393,8 @@ if IS_WINDOWS:
                        "当前记录（usage.db）保存在这里。", 11, 400, C_FAINT, ellipsis=False)
 
             # 3) 存档位置
-            y += h2 + 14
-            h3 = 128.0
+            y += h2 + 12
+            h3 = 112.0
             self._card(dc, x0, y, content_w, h3)
             self._text(dc, x0 + 22, y + 14, content_w - 44, 24, "存档位置", 15, 700, C_TEXT,
                        ellipsis=False)
@@ -1372,8 +1412,8 @@ if IS_WINDOWS:
                        11, 400, C_FAINT, ellipsis=False)
 
             # 4) 重置数据
-            y += h3 + 14
-            h4 = 108.0
+            y += h3 + 12
+            h4 = 100.0
             self._card(dc, x0, y, content_w, h4)
             self._text(dc, x0 + 22, y + 14, content_w - 44, 24, "重置数据", 15, 700, C_TEXT,
                        ellipsis=False)
@@ -1383,8 +1423,31 @@ if IS_WINDOWS:
             rects.append(self._button(dc, x0 + content_w - 22 - 108, y + 44, 108, 30,
                                       "重置数据…", "reset", kind="danger"))
 
+            # 5) 字体大小（小 / 中 / 大，立即生效并保存）
+            y += h4 + 12
+            h5 = 76.0
+            self._card(dc, x0, y, content_w, h5)
+            self._text(dc, x0 + 22, y + 12, content_w - 44, 24, "字体大小", 15, 700, C_TEXT,
+                       ellipsis=False)
+            seg_w, seg_h = 66, 28
+            seg_x = x0 + content_w - 22 - (seg_w * 3 + 6)
+            seg_y = y + 10
+            self._fill(dc, seg_x, seg_y, seg_w * 3 + 6, seg_h, 8, C_SEG_BG)
+            for i, (key, label) in enumerate(FONT_SIZE_TABS):
+                bx = seg_x + 3 + i * seg_w
+                active = key == self._font_size
+                if active:
+                    self._fill(dc, bx, seg_y + 3, seg_w, seg_h - 6, 6, C_CARD, C_SEG_BORDER)
+                elif self._hover_action == f"font:{key}":
+                    self._fill(dc, bx, seg_y + 3, seg_w, seg_h - 6, 6, C_CARD)
+                self._text(dc, bx, seg_y + 3, seg_w, seg_h - 6, label, 12, 600 if active else 400,
+                           C_ACCENT_DARK if active else C_SUB, "center", ellipsis=False)
+                rects.append((bx, seg_y + 3, seg_w, seg_h - 6, f"font:{key}"))
+            self._text(dc, x0 + 24, y + 46, content_w - 48, 20,
+                       "调整主界面与设置页的文字大小，立即生效。", 11, 400, C_FAINT, ellipsis=False)
+
             # 底部说明
-            self._text(dc, x0, y + h4 + 14, content_w, 20,
+            self._text(dc, x0, y + h5 + 12, content_w, 20,
                        "修改会立即生效并保存 · 所有数据只保存在本机", 11, 400, C_FAINT,
                        "center", ellipsis=False)
             self._hit_buttons = rects

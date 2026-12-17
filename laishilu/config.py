@@ -92,6 +92,9 @@ DEFAULT_CONFIG = {
     "catalog_url": "",
     "lookup_url": "",
     "catalog_timeout_sec": 10,
+    # ---- 界面 ----
+    # 字体大小档位：small（小）/ medium（中，默认）/ large（大）；可在设置页里调整
+    "ui_font_size": "medium",
     # ---- 报告/日志 ----
     "log_level": "INFO",
     "log_max_bytes": 1048576,

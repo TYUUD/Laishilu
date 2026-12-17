@@ -1268,6 +1268,32 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(env2.cfg.get("archive_dir"), new_arch)
             self.assertEqual(Config(env2.dir).archive_dir, Path(new_arch))
             self.assertEqual(win.data["kpis"]["sessions"], 0, "重置后主界面数据应刷新为空")
+            # 字体大小：默认「中」（比原字号整体放大一档），设置页可切 小 / 中 / 大 并立即保存
+            from laishilu.dashboard_ui import FONT_SIZE_SCALE
+            self.assertEqual(win._font_size, "medium")
+            self.assertEqual(win.settings_texts.get("font_size"), "medium")
+            self.assertAlmostEqual(win._fs, FONT_SIZE_SCALE["medium"])
+            self.assertEqual(FONT_SIZE_SCALE["small"], 1.0)
+            self.assertLess(FONT_SIZE_SCALE["small"], FONT_SIZE_SCALE["medium"])
+            self.assertLess(FONT_SIZE_SCALE["medium"], FONT_SIZE_SCALE["large"])
+            self.assertTrue(click_dashboard_action(win, hwnd, "font:large",
+                                                   wait=lambda: win._font_size == "large"))
+            self.assertAlmostEqual(win._fs, FONT_SIZE_SCALE["large"])
+            self.assertEqual(env2.cfg.get("ui_font_size"), "large")
+            self.assertEqual(Config(env2.dir).get("ui_font_size"), "large")
+            for _ in range(80):
+                if win.settings_texts.get("font_size") == "large":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(win.settings_texts.get("font_size"), "large")
+            self.assertTrue(click_dashboard_action(win, hwnd, "font:small",
+                                                   wait=lambda: win._font_size == "small"))
+            self.assertAlmostEqual(win._fs, FONT_SIZE_SCALE["small"])
+            self.assertEqual(Config(env2.dir).get("ui_font_size"), "small")
+            self.assertTrue(click_dashboard_action(win, hwnd, "font:medium",
+                                                   wait=lambda: win._font_size == "medium"))
+            self.assertAlmostEqual(win._fs, FONT_SIZE_SCALE["medium"])
+            self.assertEqual(Config(env2.dir).get("ui_font_size"), "medium")
             # 返回主页面
             self.assertTrue(click_dashboard_action(win, hwnd, "back",
                                                    wait=lambda: win.view == "dashboard"))
@@ -1313,7 +1339,8 @@ FR_META = {
                                            "可拖拽缩放 + 自适应布局 + GDI+ 矢量抗锯齿 + 内置思源黑体；离屏双缓冲不闪烁、数据未变不重绘；"
                                            "排除自身（角落展示）；独立游戏排行榜"),
     "test_fr16_settings_data_archive_reset": ("FR-16", "设置页（整合在主界面窗口内，右上角返回）：显示当前数据位置并可打开文件夹；"
-                                                        "存档位置可更改；重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录"),
+                                                        "存档位置可更改；重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录；"
+                                                        "字体大小可调（小/中/大，默认中 = 整体放大一档，立即生效并保存）"),
 }
 
 
