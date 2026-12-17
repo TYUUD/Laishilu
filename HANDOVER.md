@@ -1,6 +1,6 @@
 # 来时路（Laishilu）交接文档
 
-> 更新：2026-12-18 00:36 · 版本 v0.1.0 · 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`
+> 更新：2026-12-18 00:40 · 版本 v0.1.0 · 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`
 > 面向：接手维护/继续开发的人（或下一次 AI 会话）。先读这一份，再按需看 `README.md`（用户向说明）与 `CHANGELOG.md`（变更记录）。
 
 ---
@@ -11,8 +11,8 @@
 
 | 项目 | 状态 |
 |---|---|
-| 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 00:33:23，结果见 `acceptance_report.md`） |
-| 打包产物 | `dist/来时路.exe` 15,736,338 字节（15.0MB，SHA256 `744e96bd…`）；`release/来时路-v0.1.0-win64.zip` 15,563,840 字节（14.8MB）+ `SHA256SUMS.txt` |
+| 验收 `python tests/acceptance.py` | **16/16 PASS**（2026-12-18 00:38:11，结果见 `acceptance_report.md`） |
+| 打包产物 | `dist/来时路.exe` 15,735,449 字节（15.0MB，SHA256 `69b4d9ca…`）；`release/来时路-v0.1.0-win64.zip` 15,563,029 字节（14.8MB）+ `SHA256SUMS.txt` |
 | 部署 | 已复制到 `%LOCALAPPDATA%\Programs\Laishilu\来时路.exe`（与 dist 哈希一致）并正在运行（onefile 引导进程 + 主进程共 2 个） |
 | 桌面快捷方式 | `%USERPROFILE%\OneDrive\Desktop\来时路.lnk`（桌面被 OneDrive 重定向） |
 | Git | 本地 `main` 已提交全部功能与文档，工作区干净；**无 remote、未推 GitHub**；标签 `v0.1.0` 仍指向旧提交 `94b1633`，落后于 HEAD（其后还有 4 个功能提交 + 若干文档提交） |
@@ -103,7 +103,7 @@
 
 - **渲染**：已**放弃** 2x 超采样位图 + `StretchBlt`/`HALFTONE` 缩回（效果糊、锯齿），改为 1x 物理像素直接绘制：圆角卡片、徽标、圆点、进度条、勾选标记走 `gdiplus.py` 矢量路径（抗锯齿 + HighQuality PixelOffset）；文本走 GDI `CreateFontW` + `CLEARTYPE_QUALITY`。验收 FR-15 静态断言源码**不含** `HALFTONE`/`StretchBlt`，**必须含** `gdiplus`/`CLEARTYPE_QUALITY`/`ensure_fonts`。
 - **字体**：`Laishilu Sans` 由用户提供的 `SourceHanSansSC-Regular-2.otf`（Regular）与系统 `C:\Windows\Fonts\NotoSansSC-VF.ttf` 经 fontTools `instantiateVariableFont`（wght 500/700）生成，统一改名后子集化（GB2312 6763 字 + ASCII + 拉丁 + 标点符号，约 8000 字，7.8MB），OFL 1.1。私有加载不装系统；生僻字由 Windows 自动回退。`build.py` 通过 `--add-data laishilu/fonts;laishilu/fonts` 打进 exe（exe 因此从 9.8MB 增至 15.0MB）。
-- **布局**：逻辑坐标（96dpi DIP）→ 物理像素乘 `_k = dpi_scale`；**字体另乘字号档位系数 `_fs`**（`FONT_SIZE_SCALE = {small: 1.0, medium: 1.12, large: 1.24}`，默认 `medium`，存 `config.json` 的 `ui_font_size`；`_font()` 里 `dev = round(px * _fs * _k)`，`_tw()` 随之自适应）；`compute_layout(w,h)`：内容区限宽 1440 居中、卡片区限高 640；`content_w >= 980` 宽屏两行（上 apps|games，下 categories|hourly|recent），窄屏三行（recent 通栏）；最小 860×700，默认 1120×760；`WS_OVERLAPPEDWINDOW` 可拖拽/最大化；KPI 高 92。
+- **布局**：逻辑坐标（96dpi DIP）→ 物理像素乘 `_k = dpi_scale`；**字体另乘字号档位系数 `_fs`**（`FONT_SIZE_SCALE = {small: 1.12, medium: 1.24, large: 1.36}`，默认 `medium`，存 `config.json` 的 `ui_font_size`；`_font()` 里 `dev = round(px * _fs * _k)`，`_tw()` 随之自适应）；`compute_layout(w,h)`：内容区限宽 1440 居中、卡片区限高 640；`content_w >= 980` 宽屏两行（上 apps|games，下 categories|hourly|recent），窄屏三行（recent 通栏）；最小 860×700，默认 1120×760；`WS_OVERLAPPEDWINDOW` 可拖拽/最大化；KPI 高 92。
 - **主界面**：顶部品牌 + 状态胶囊 + 今日/本周/本月/今年；4 KPI（活跃时长/使用过的软件/游戏时长/空闲未计入）；软件使用排行 Top6（不含游戏，行高 30）；**独立游戏排行榜** Top6（前台时长 + 平台标签）；分类占比（行高 24）；最近记录 6 条（行高 28，进行中标注）；0–23 时柱状图；左下角自身时长胶囊；底部「数据目录 / 设置」（年度报告只在托盘右键菜单）；5s 自动刷新（`_paint_sig()` 含 `_font_size`，签名不变则不重绘，设置页不参与定时刷新）。
 - **防闪烁**：`_on_paint` 先画到缓存的离屏位图（`_backbuffer()`：`CreateCompatibleDC` + `CreateCompatibleBitmap`，按客户区物理尺寸缓存），整帧完成后一次 `BitBlt` 上屏；`_cleanup` 先 `_free_backbuffer()` 再 `_clear_fonts()`；`WM_DPICHANGED` 按系统建议矩形 `MoveWindow`。`_paint_count` 供验收断言「数据未变不重绘」。
 - **设置页**（同窗口，`view=settings`，右上角「← 返回主页面」action `back`）：开机自启开关 + 动态提示；数据位置 + 打开文件夹；存档位置 + 打开/更改（`SHBrowseForFolderW`）；重置数据（确认框写明新存档完整路径 → 归档为只读 `usage_reset_<YYYYMMDD-HHMMSS>.db`，重名加 `_2`，清空当前库保留设置类 meta）；**字体大小**（小/中/大分段，action `font:<key>`，`_set_font_size()` 清字体缓存 + 存 `config.json` + 重绘，`settings_texts["font_size"]` 供测试）。设置页内容总高约 674 逻辑像素，最小客户区 860×700 可完整显示。
@@ -197,7 +197,7 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - [x] 数据目录/存档目录/重置归档/年度报告逻辑已测
 - [x] 主界面防闪烁（离屏双缓冲 + 数据未变不重绘）、底部移除「打开年度报告」按钮（托盘保留）
 - [x] 「来时路自身」角落胶囊有数据：自身会话以固定身份「来时路」记录，统计 / 排行榜 / 最近记录 / 报告全部排除（FR-03 已覆盖）
-- [x] 界面字号整体放大一档并作为默认「中」；设置页可调「小 / 中 / 大」并保存 `ui_font_size`（FR-16 已覆盖）
+- [x] 界面字号整体放大两档并作为默认「中」；设置页可调「小 / 中 / 大」并保存 `ui_font_size`（FR-16 已覆盖）
 - [ ] （待用户）决定是否推送 GitHub，并处理 `v0.1.0` 标签位置
 - [ ] （待用户）决定字体子集是否换完整字库
 - [ ] （待用户）exe 图标是否重做
@@ -248,7 +248,19 @@ python tests/acceptance.py      :: 输出 acceptance_report.md
 - `_font(px, weight)` 的设备字号改为 `round(px * _fs * _k)`；`_tw()` 走 `_font` 因此所有自适应宽度（footer 按钮、胶囊、设置页返回按钮等）随字号自动变化。
 - 设置页新增第 5 张卡片「字体大小」：右侧分段控件「小 / 中 / 大」（每项 66×28，action `font:small|medium|large`，选中白底高亮、hover 白底）。`_on_button` 识别 `font:` 前缀 → `_set_font_size(key)`：更新 `_font_size/_fs`、`_clear_fonts()`、写 `config.json`（`ui_font_size`）、`_invalidate()`；`settings_texts["font_size"]` 暴露当前档位。`_paint_sig()` 加入 `_font_size`。
 - 布局同步适配放大后的字号：`MIN_H` 640→700、`KPI_H` 86→92、`STATUS_W` 100→108；KPI 三段文本框高度/位置调整；排行榜行高 28→30（徽标/标签/进度条/文字同步）、分类行高 22→24、最近记录行高 26→28、小时刻度框高 14→16；设置页卡片间距 14→12 并收紧 h2 104 / h3 112 / h4 100，新增 h5 76，总高约 674 ≤ 700（最小窗口可完整显示，无滚动条）。
-- 验收 FR-16 新增：默认 `_font_size == "medium"`、`_fs == 1.12`、三档递增且 small==1.0；真实窗口内依次点击 `font:large` / `font:small` / `font:medium`，断言 `_fs`、`settings_texts["font_size"]`、`config.json` 持久化（`Config(dir).get("ui_font_size")`）全部同步。FR-16 描述补「字体大小可调」。
+- 验收 FR-16 新增：默认 `_font_size == "medium"`、`_fs == FONT_SIZE_SCALE["medium"]`、三档递增（当前值见 §15）；真实窗口内依次点击 `font:large` / `font:small` / `font:medium`，断言 `_fs`、`settings_texts["font_size"]`、`config.json` 持久化（`Config(dir).get("ui_font_size")`）全部同步。FR-16 描述补「字体大小可调」。
 - 截图核对：默认（中）1120×760、最小客户区 860×700（窄屏三行）以及「大」档均无文字裁剪/重叠；`assets/dashboard.png`、`assets/settings.png` 用中档新界面重抓。
 - 打包部署：`python build.py` → exe 15,736,338 字节 SHA256 `744e96bd…`，zip 15,563,840 字节 `de37c46b…`；旧实例 `Stop-Process -Force` 后部署并重启。
 - 注意：老用户的 `config.json` 没有 `ui_font_size` 键时按默认「中」处理，首次在设置页点击档位才会写入该键。
+
+---
+
+## 15. 2026-12-18 字号档位整体上调一档（原「中」→ 新「小」，默认「中」= 1.24）
+
+**需求**：上一轮的默认「中」（1.12）仍然偏小，把原来的「中」改叫「小」，默认「中」再大一档。
+**实现**：
+- `dashboard_ui.py`：`FONT_SIZE_SCALE = {"small": 1.12, "medium": 1.24, "large": 1.36}`（步长仍为 0.12），`DEFAULT_FONT_SIZE = "medium"` 不变；原「中」1.12 现为「小」，原「大」1.24 现为默认「中」，新增「大」1.36。布局常量无需改动（1.24 此前已作为「大」验证过，1.36 实测无裁剪）。
+- 验收 FR-16 断言改为 `small == 1.12`、`medium == 1.24`、`large == 1.36`，其余点击切换 / 持久化断言不变。16/16 PASS。
+- 截图核对：默认「中」1.24 与「大」1.36 在 1120×760 与最小客户区 860×700 下主界面、设置页均无裁剪/重叠；最小宽度下 KPI 副标题、较长软件名按设计省略。`assets/dashboard.png`、`assets/settings.png` 已用新默认「中」重抓。
+- 打包部署：exe 15,735,449 字节 SHA256 `69b4d9ca…`，zip 15,563,029 字节 `8bd1a394…`；旧实例强制结束后部署重启。
+- 注意：老配置里已保存 `ui_font_size` 的用户按档位名沿用（原选「小」= 1.0 的用户现在会变成 1.12，原选「大」1.24 的变成 1.36），符合「整体上调一档」的预期。

@@ -1268,12 +1268,14 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(env2.cfg.get("archive_dir"), new_arch)
             self.assertEqual(Config(env2.dir).archive_dir, Path(new_arch))
             self.assertEqual(win.data["kpis"]["sessions"], 0, "重置后主界面数据应刷新为空")
-            # 字体大小：默认「中」（比原字号整体放大一档），设置页可切 小 / 中 / 大 并立即保存
+            # 字体大小：默认「中」（比原始字号放大两档；原「中」档已降为新「小」），设置页可切 小 / 中 / 大 并立即保存
             from laishilu.dashboard_ui import FONT_SIZE_SCALE
             self.assertEqual(win._font_size, "medium")
             self.assertEqual(win.settings_texts.get("font_size"), "medium")
             self.assertAlmostEqual(win._fs, FONT_SIZE_SCALE["medium"])
-            self.assertEqual(FONT_SIZE_SCALE["small"], 1.0)
+            self.assertEqual(FONT_SIZE_SCALE["small"], 1.12)
+            self.assertEqual(FONT_SIZE_SCALE["medium"], 1.24)
+            self.assertEqual(FONT_SIZE_SCALE["large"], 1.36)
             self.assertLess(FONT_SIZE_SCALE["small"], FONT_SIZE_SCALE["medium"])
             self.assertLess(FONT_SIZE_SCALE["medium"], FONT_SIZE_SCALE["large"])
             self.assertTrue(click_dashboard_action(win, hwnd, "font:large",

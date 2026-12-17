@@ -165,9 +165,9 @@ SETTINGS_MAX_W = 880   # 设置页内容区最大宽度
 TAB_W, TAB_H, TAB_CONT_W, TAB_CONT_H = 62, 30, 254, 30
 STATUS_W, STATUS_H = 108, 30
 
-# 字体大小档位：小 = 原始字号；中（默认）= 整体放大一档；大 = 再大一档
+# 字体大小档位：小 = 原「中」的字号（比原始字号放大一档）；中（默认）= 再大一档；大 = 最大一档
 FONT_SIZE_TABS = [("small", "小"), ("medium", "中"), ("large", "大")]
-FONT_SIZE_SCALE = {"small": 1.0, "medium": 1.12, "large": 1.24}
+FONT_SIZE_SCALE = {"small": 1.12, "medium": 1.24, "large": 1.36}
 DEFAULT_FONT_SIZE = "medium"
 
 
