@@ -13,10 +13,11 @@
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
 </p>
 
-> 这是「来时路」的第一个公开版本 v0.1.0。开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。
+> 这是「来时路」的第一个公开版本 v0.1.0。自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。
 
 ## 它能做什么
 
+- **软件内主界面**：打开软件就能看到已记录的数据——活跃时长、使用过的软件、软件排行、分类占比、最近记录、活跃时段分布；支持「今日 / 本周 / 本月 / 今年」切换，每 5 秒自动刷新，关掉窗口后继续在托盘安静记录。
 - **记录软件使用时长**：前台窗口轮询（默认 5 秒），记下每个软件用了多久、开了多少次、分到哪类（办公 / 学习 / 浏览 / 通讯 / 影音娱乐 / 游戏 / 其他）。
 - **只统计你认识的软件**：系统壳组件、输入法、锁屏、后台服务默认不统计；UWP 应用还原成真实名称；文件资源管理器只算文件夹窗口。
 - **游戏识别**：前台游戏按「`games.json` → 识别目录 → Steam/Epic 本地清单 → 内置名单 → 安装路径」识别游戏名和平台（Steam / Epic / WeGame / GOG / Xbox / Ubisoft / EA / 独立），并额外记录游戏**后台运行时长**。
@@ -32,11 +33,26 @@
 ### 方式一：直接用打包好的 exe（推荐）
 
 1. 下载 Release 里的 `来时路-v0.1.0-win64.zip` 并解压，把 exe 放到固定目录（例如 `%LOCALAPPDATA%\Programs\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
-2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口；
+2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口，启动后直接打开**软件内主界面**，看到已经记录的数据；
 3. **首次运行会弹出提示**：说明「随 Windows 开机自动启动」的含义并询问是 / 否，**默认按钮是「否」（高亮）**，直接回车不会误开。选「是」才写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）；选「否」则什么都不改，下次启动不再重复询问；
 4. 之后在托盘图标右键 →「设置…」里随时可以修改（见下图）。
 
-托盘图标：左键点击 / 双击打开最新年度报告；右键菜单可「暂停采集 / 恢复采集」「打开年度报告」「打开数据目录」「设置…」「退出」。
+托盘图标：**左键单击 / 双击打开主界面**；右键菜单可「打开主界面」「暂停采集 / 恢复采集」「打开年度报告」「打开数据目录」「设置…」「退出」。主界面关掉后程序仍留在托盘继续记录；**再次双击 `来时路.exe` 不会开第二个实例，而是把已在运行的主界面带到前台**。开机自启（带 `--background`）启动时不会弹主界面，只在托盘安静运行。
+
+软件内主界面（数据来自本机 `usage.db`，图中为真实记录）：
+
+<p align="center">
+  <img src="assets/dashboard.png" alt="软件内主界面" width="760">
+</p>
+
+主界面内容：
+
+- 顶部：品牌 + 状态（绿色「正在记录」/ 橙色「已暂停」）+ 时间范围切换「今日 / 本周 / 本月 / 今年」；
+- 4 个指标卡：活跃时长、使用过的软件、游戏时长、空闲未计入；
+- 软件使用排行（Top 6，按分类着色）、时间花在哪（分类占比堆叠条 + 图例）；
+- 最近记录（所选区间内最新 6 条会话，当前正在进行的会话标「进行中」）、活跃时段分布（0–23 时柱状图）；
+- 底部：统计区间 +「打开年度报告」「数据目录」「设置…」按钮。
+- 每 5 秒自动刷新；数据只保存在本机。
 
 首次启动的询问弹窗（默认按钮是「否」，带蓝色高亮边框）：
 
@@ -56,6 +72,7 @@
 来时路.exe --install-autostart      :: 手动注册开机自启（指向当前 exe）
 来时路.exe --uninstall-autostart    :: 手动取消开机自启
 来时路.exe --autostart-status       :: 查看自启状态
+来时路.exe --background            :: 启动后不打开主界面，只在托盘安静运行（开机自启使用）
 来时路.exe --tick-once              :: 采集一次 + 调度一次后退出（调试，不弹询问）
 来时路.exe --data-dir D:\LaishiluData  :: 指定数据目录
 ```
@@ -67,8 +84,11 @@
 需要 Python 3.11+（仅标准库，无需 `pip install` 任何运行时依赖）。
 
 ```bat
-:: 正常启动（托盘常驻，无控制台窗口）
+:: 正常启动（打开主界面 + 托盘常驻，无控制台窗口）
 pythonw run.py
+
+:: 只在托盘安静运行，不打开主界面
+python run.py --background
 
 :: 调试：前台运行，Ctrl+C 退出
 python run.py --no-tray
@@ -81,7 +101,7 @@ python -m laishilu.install
 python -m laishilu.install --status
 python -m laishilu.install --uninstall
 
-:: 跑验收（FR-01 ~ FR-14）
+:: 跑验收（FR-01 ~ FR-15）
 python tests/acceptance.py
 ```
 
@@ -104,6 +124,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 ## 采集规则
 
 - 每 5 秒（可配）看一次前台窗口，记录 `app_name / process_name / pid / window_title / start_ts / end_ts / duration_sec / idle_sec / category / game_name`。
+- **不统计自己**：主界面 / 设置窗口在前台时不把「来时路」记成正在使用的软件。
 - **会话身份不含窗口标题**：同一进程同一应用内标题变化（视频进度、未读数）只更新标题，不拆会话。
 - **空闲**：`GetLastInputInfo` 超过 300 秒（可配）判定空闲，空闲时段记入 `idle_sec`，不计入 `duration_sec`；恢复输入后开新会话。
 - **锁屏 / 睡眠**：锁屏（`OpenInputDesktop` 失败）与睡眠（tick 间隔异常跳变）不产生活跃时长，醒来后开新会话。
@@ -179,7 +200,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 
 ## 验收
 
-`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-14，结果见 [acceptance_report.md](acceptance_report.md)。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与设置窗口用例会真实创建窗口后立即关闭。
+`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-15，结果见 [acceptance_report.md](acceptance_report.md)。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘、设置窗口与主界面用例会真实创建窗口后立即关闭。
 
 | 编号 | 验收项 | 编号 | 验收项 |
 |---|---|---|---|
@@ -190,6 +211,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 | FR-05 | 锁屏 / 睡眠不记录 | FR-12 | 硬性限制静态检查 |
 | FR-06 | 游戏前后台与平台识别 | FR-13 | 识别库自动同步与回填 |
 | FR-07 | 每日自动备份与轮转 | FR-14 | 首次弹窗询问开机自启（默认「否」）+ 设置界面开关与提示 |
+| FR-15 | 主界面展示已记录数据、区间切换、按钮与自动刷新 | | |
 
 ## 目录结构
 
@@ -197,7 +219,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 run.py                      入口（源码运行时开机自启指向这里，用 pythonw 启动无黑窗）
 push_to_github.bat          一键推送本仓库到 GitHub（输入用户名即可）
 build.py                    打包脚本：PyInstaller 单文件 exe → release zip + SHA256
-assets/laishilu.ico|png     应用图标（settings*.png 为设置界面截图）
+assets/laishilu.ico|png     应用图标（dashboard.png 主界面截图；prompt.png / settings*.png 为自启弹窗与设置界面截图）
 scripts/make_icon.py        用 Pillow 生成图标（仅打包时使用）
 laishilu/
   config.py                 默认配置、数据目录、config.json 读写
@@ -210,11 +232,12 @@ laishilu/
   scheduler.py              每日备份、跨年归档、12/31 预览、1/1 完整版、补生成、不覆盖
   report.py                 SQL 聚合 + 单文件 HTML（内嵌 CSS/SVG，无外链）
   tray.py                   托盘图标与右键菜单（ctypes Win32）
+  dashboard_ui.py           软件内主界面：GDI 自绘窗口，展示已记录数据（ctypes Win32）
   settings_ui.py            首次启动开机自启询问弹窗 + 设置窗口（ctypes Win32）
   app.py                    服务组装 + 命令行入口
   install.py                开机自启注册/注销（HKCU Run）
   seed.py                   示例假数据 + 整年演示数据生成器
-tests/acceptance.py         FR-01 ~ FR-14 验收脚本
+tests/acceptance.py         FR-01 ~ FR-15 验收脚本
 acceptance_report.md        最近一次验收结果
 demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 ```

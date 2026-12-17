@@ -1,7 +1,8 @@
 """app：把各模块组装成常驻服务，并作为命令行入口。
 
 用法：
-  pythonw run.py                 # 正常启动（托盘 + 后台采集，无控制台窗口）
+  pythonw run.py                 # 正常启动（托盘 + 后台采集 + 打开主界面）
+  python  run.py --background    # 只在托盘安静运行，不打开主界面（开机自启用）
   python  run.py --no-tray       # 无托盘调试（Ctrl+C 退出）
   python  run.py --tick-once     # 采集一次 + 执行一次调度后退出（调试/验收用）
   python  run.py --data-dir D    # 指定数据目录（默认 %LOCALAPPDATA%\\Laishilu）
@@ -69,6 +70,7 @@ class LaishiluApp:
         self._shutdown_lock = threading.Lock()
         self._shutdown_done = False
         self._started = False
+        self._dashboard = None
         if self.storage.get_meta("paused") == "1":
             self.collector.paused = True
 
@@ -115,6 +117,14 @@ class LaishiluApp:
             os.startfile(str(self.config.data_dir))  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001
             log.exception("failed to open data dir")
+
+    def open_dashboard(self) -> None:
+        """打开软件内主界面（展示已记录的数据）；已在打开状态则刷新并带到前台。"""
+        from .dashboard_ui import DashboardWindow
+        if self._dashboard is None:
+            self._dashboard = DashboardWindow(self, self.storage, now_fn=self.timesync.now,
+                                              config=self.config)
+        self._dashboard.open()
 
     def open_settings(self) -> None:
         """打开设置窗口（开机自启开关 + 提示）。"""
@@ -170,6 +180,11 @@ class LaishiluApp:
                 return
             self._shutdown_done = True
         self._stop.set()
+        if self._dashboard is not None:
+            try:
+                self._dashboard.request_close()
+            except Exception:  # noqa: BLE001
+                log.exception("close dashboard failed")
         try:
             self.collector.stop()
         except Exception:  # noqa: BLE001
@@ -188,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="来时路", description="来时路 - 本机电脑使用习惯记录与年度总结")
     parser.add_argument("--data-dir", default=None, help="数据目录（默认 %%LOCALAPPDATA%%\\Laishilu）")
     parser.add_argument("--no-tray", action="store_true", help="不显示托盘图标，前台运行（Ctrl+C 退出）")
+    parser.add_argument("--background", action="store_true", help="启动后不打开主界面，只在托盘安静运行（开机自启用）")
     parser.add_argument("--tick-once", action="store_true", help="采集一次并执行一次调度后退出")
     parser.add_argument("--version", action="version", version=f"来时路 {__version__}")
     parser.add_argument("--install-autostart", action="store_true", help="注册开机自启（HKCU Run，无需管理员）")
@@ -228,7 +244,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_tray:
         mutex = win32.acquire_single_instance(MUTEX_NAME)
         if mutex is None:
-            log.info("another Laishilu instance is already running, exit")
+            # 已有实例在运行：不再起第二个，只把它的主界面带到前台
+            try:
+                from .tray import activate_existing
+                activate_existing()
+            except Exception:  # noqa: BLE001
+                log.exception("activate existing instance failed")
+            log.info("another Laishilu instance is already running, activate its dashboard and exit")
             return 0
 
     app = LaishiluApp(config)
@@ -244,6 +266,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             from .tray import TrayApp
             tray = TrayApp(app)
+            if not args.background:
+                # 手动启动：直接把主界面带到前台，看到已记录的数据；开机自启带 --background，安静待在托盘
+                try:
+                    app.open_dashboard()
+                except Exception:  # noqa: BLE001
+                    log.exception("open dashboard at startup failed")
             tray.run()
     except KeyboardInterrupt:
         pass

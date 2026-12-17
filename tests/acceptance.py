@@ -1,4 +1,4 @@
-"""T8 验收脚本：逐条跑 FR-01 ~ FR-14。
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-15。
 
 运行：python tests/acceptance.py
 结果写入项目根目录 acceptance_report.md。
@@ -123,6 +123,7 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("run.py", cmd)
         self.assertIn("pythonw.exe", cmd.lower())  # 无控制台窗口
         self.assertNotIn("python.exe\"", cmd.lower().replace("pythonw.exe\"", ""))
+        self.assertIn("--background", cmd)  # 开机自启不弹主界面，安静待在托盘
         # 用假后端验证 安装/查询/卸载 往返
         backend: dict = {}
         auto = Autostart(backend=backend)
@@ -540,12 +541,16 @@ class AcceptanceTests(unittest.TestCase):
 
         # 托盘：真实创建隐藏窗口 + 托盘图标，投递菜单命令验证动作路由
         from laishilu.tray import (ID_EXIT, ID_OPEN_DIR, ID_OPEN_REPORT, ID_PAUSE, ID_SETTINGS,
-                                   WM_COMMAND, TrayApp, user32)
+                                   ID_SHOW_DASHBOARD, TRAY_CLASS_NAME, WM_COMMAND, WM_LBUTTONUP,
+                                   WM_TRAYICON, TrayApp, activate_existing, user32)
 
         class FakeController:
             def __init__(self):
                 self.is_paused = False
                 self.calls: list[str] = []
+
+            def open_dashboard(self):
+                self.calls.append("open_dashboard")
 
             def pause(self):
                 self.calls.append("pause"); self.is_paused = True
@@ -575,12 +580,24 @@ class AcceptanceTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(tray.hwnd, "托盘窗口创建失败")
         self.assertTrue(tray._icon_added, "托盘图标添加失败")
-        for cmd in (ID_PAUSE, ID_PAUSE, ID_OPEN_REPORT, ID_OPEN_DIR, ID_SETTINGS, ID_EXIT):
+        # 再次启动 exe → activate_existing 通知已在运行的实例打开主界面（有真实实例占用窗口类时跳过）
+        if user32.FindWindowW(TRAY_CLASS_NAME, None) == tray.hwnd:
+            self.assertTrue(activate_existing())
+            time.sleep(0.15)
+            self.assertEqual(ctl.calls, ["open_dashboard"])
+            ctl.calls.clear()
+        # 托盘图标左键单击 → 打开主界面（不是直接开报告）
+        user32.PostMessageW(tray.hwnd, WM_TRAYICON, 0, WM_LBUTTONUP)
+        time.sleep(0.15)
+        self.assertEqual(ctl.calls, ["open_dashboard"])
+        ctl.calls.clear()
+        for cmd in (ID_SHOW_DASHBOARD, ID_PAUSE, ID_PAUSE, ID_OPEN_REPORT, ID_OPEN_DIR, ID_SETTINGS, ID_EXIT):
             user32.PostMessageW(tray.hwnd, WM_COMMAND, cmd, 0)
             time.sleep(0.15)
         th.join(timeout=3)
         self.assertFalse(th.is_alive(), "托盘消息循环未退出")
-        self.assertEqual(ctl.calls, ["pause", "resume", "open_report", "open_dir", "open_settings", "shutdown"])
+        self.assertEqual(ctl.calls, ["open_dashboard", "pause", "resume", "open_report", "open_dir",
+                                     "open_settings", "shutdown"])
 
 
     # ---------------------------------------------------------- FR-14
@@ -653,6 +670,140 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(backend3.get("Laishilu"), '"C:/fake/来时路.exe"')
         finally:
             settings_ui.prompt_autostart, settings_ui.build_command = orig_prompt, orig_build
+
+    # ---------------------------------------------------------- FR-15
+    def test_fr15_dashboard_window(self):
+        import ctypes.wintypes as wt
+        from laishilu.dashboard_ui import (TAB_W, TAB_X, TAB_Y, DashboardWindow, build_dashboard_data,
+                                           fmt_short, range_bounds, user32 as u32)
+        u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        u32.GetWindowTextW.restype = ctypes.c_int
+
+        # 1) 时间范围边界（本地时区）
+        now = local_ts(2026, 12, 17, 23, 3, 0)  # 周四
+        self.assertEqual(range_bounds("today", now), (local_ts(2026, 12, 17), local_ts(2026, 12, 18)))
+        self.assertEqual(range_bounds("week", now), (local_ts(2026, 12, 14), local_ts(2026, 12, 21)))
+        self.assertEqual(range_bounds("month", now), (local_ts(2026, 12, 1), local_ts(2027, 1, 1)))
+        self.assertEqual(range_bounds("year", now), (local_ts(2026, 1, 1), local_ts(2027, 1, 1)))
+        self.assertEqual(fmt_short(0), "0 秒")
+        self.assertEqual(fmt_short(40), "40 秒")
+        self.assertEqual(fmt_short(60), "1 分钟")
+        self.assertEqual(fmt_short(3600), "1 小时")
+        self.assertEqual(fmt_short(3 * 3600 + 20 * 60), "3 小时 20 分")
+
+        # 2) 数据聚合与年度报告一致，最近记录按时间倒序截断
+        env = make_env()
+        seed.seed_sample(env.st.conn)
+        env.st.conn.commit()
+        start, end = range_bounds("year", env.clock.t)
+        got = build_dashboard_data(env.st.conn, start, end, recent_limit=4)
+        exp = report.build_report_data(env.st.conn, start, end)
+        self.assertEqual(got["kpis"], exp["kpis"])
+        self.assertEqual(got["top_apps"], exp["top_apps"])
+        self.assertEqual(got["categories"], exp["categories"])
+        self.assertEqual(got["hourly"], exp["hourly"])
+        exp_recent = rows(env.st.conn,
+                          "SELECT app_name, start_ts FROM usage_events WHERE start_ts >= ? AND start_ts < ? "
+                          "ORDER BY start_ts DESC, id DESC LIMIT 4", (start, end))
+        self.assertEqual([(r["app_name"], r["start_ts"]) for r in got["recent"]], exp_recent)
+        self.assertEqual(len(got["recent"]), 4)
+
+        # 3) 主界面窗口：真实创建、切时间段、点底部按钮、关闭
+        class Ctl:
+            def __init__(self):
+                self.is_paused = False
+                self.calls: list[str] = []
+
+            def open_report(self):
+                self.calls.append("open_report")
+
+            def open_data_dir(self):
+                self.calls.append("open_dir")
+
+            def open_settings(self):
+                self.calls.append("open_settings")
+
+        ctl = Ctl()
+        win = DashboardWindow(ctl, env.st, now_fn=lambda: env.clock.t)
+        tid: list[int] = []
+        ready = threading.Event()
+
+        def run():
+            tid.append(ctypes.windll.kernel32.GetCurrentThreadId())
+            win.open()
+            ready.set()
+            msg = wt.MSG()
+            while ctypes.windll.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                ctypes.windll.user32.TranslateMessage(ctypes.byref(msg))
+                ctypes.windll.user32.DispatchMessageW(ctypes.byref(msg))
+
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        self.assertTrue(ready.wait(3), "主界面线程未启动")
+        hwnd = None
+        for _ in range(100):
+            hwnd = win.hwnd
+            if hwnd:
+                break
+            time.sleep(0.05)
+        self.assertTrue(hwnd, "主界面窗口创建失败")
+        self.assertTrue(u32.IsWindow(hwnd))
+        buf = ctypes.create_unicode_buffer(128)
+        u32.GetWindowTextW(hwnd, buf, 128)
+        self.assertEqual(buf.value, "来时路 · 使用记录")
+        self.assertEqual(win.range_key, "today")
+
+        # 点击第 4 个分段「今年」→ 切换区间并刷新数据
+        tx = TAB_X + 3 + 3 * TAB_W + TAB_W // 2
+        ty = TAB_Y + 15
+        u32.PostMessageW(hwnd, 0x0202, 0, (ty << 16) | tx)  # WM_LBUTTONUP
+        for _ in range(80):
+            if win.range_key == "year" and win.data and win.data["kpis"]["sessions"] == exp["kpis"]["sessions"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(win.range_key, "year")
+        self.assertEqual(win.data["kpis"]["sessions"], exp["kpis"]["sessions"])
+        self.assertEqual(len(win.data["recent"]), 6)
+
+        # 底部按钮：等一次绘制拿到命中区域，点击「打开年度报告」
+        for _ in range(80):
+            if len(win._hit_buttons) >= 3:
+                break
+            time.sleep(0.05)
+        btn = {a: (x, y, w, h) for x, y, w, h, a in win._hit_buttons}
+        self.assertEqual(set(btn), {"report", "dir", "settings"})
+        bx, by, bw, bh = btn["report"]
+        u32.PostMessageW(hwnd, 0x0202, 0, ((by + bh // 2) << 16) | (bx + bw // 2))
+        for _ in range(60):
+            if "open_report" in ctl.calls:
+                break
+            time.sleep(0.05)
+        self.assertEqual(ctl.calls, ["open_report"])
+
+        # 暂停状态下重绘不报错
+        ctl.is_paused = True
+        u32.InvalidateRect(hwnd, None, False)
+        time.sleep(0.2)
+        self.assertTrue(u32.IsWindow(hwnd))
+
+        # 关闭窗口：窗口销毁但托盘消息循环不受影响（不 PostQuitMessage）
+        u32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        for _ in range(80):
+            if win.hwnd is None:
+                break
+            time.sleep(0.05)
+        self.assertIsNone(win.hwnd)
+        ctypes.windll.user32.PostThreadMessageW(tid[0], 0x0012, 0, 0)  # WM_QUIT
+        th.join(timeout=3)
+        self.assertFalse(th.is_alive(), "主界面线程未退出")
+
+        # 4) 手动启动带主界面、自启带 --background；采集器不统计自己
+        app_src = (ROOT / "laishilu" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("--background", app_src)
+        self.assertIn("open_dashboard", app_src)
+        self.assertIn("activate_existing", app_src)
+        col_src = (ROOT / "laishilu" / "collector.py").read_text(encoding="utf-8")
+        self.assertIn("os.getpid()", col_src)
 
     # ---------------------------------------------------------- FR-12
     def test_fr12_compliance(self):
@@ -782,6 +933,7 @@ FR_META = {
     "test_fr12_compliance": ("FR-12", "红线：仅标准库、无保存弹窗、无管理员、无改系统时间"),
     "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
     "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
+    "test_fr15_dashboard_window": ("FR-15", "主界面：软件内窗口展示已记录数据，今日/本周/本月/今年切换、按钮、自动刷新、单实例唤起"),
 }
 
 
@@ -791,7 +943,7 @@ def run_acceptance() -> unittest.TestResult:
     result = runner.run(suite)
     failed = {t.id().split(".")[-1] for t, _ in result.failures + result.errors}
     skipped = {t.id().split(".")[-1] for t, _ in result.skipped}
-    lines = ["# 验收结果（FR-01 ~ FR-14）", "",
+    lines = ["# 验收结果（FR-01 ~ FR-15）", "",
              f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
              f"- Python：{sys.version.split()[0]}",
              f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",

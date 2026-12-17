@@ -20,14 +20,14 @@ VALUE_NAME = "Laishilu"
 def build_command(project_root: str | Path | None = None, python_exe: str | None = None) -> str:
     """生成自启命令行：打包后的 exe 直接指向自己；源码运行优先用 pythonw.exe（无控制台窗口）。"""
     if getattr(sys, "frozen", False):
-        return f'"{Path(sys.executable).resolve()}"'
+        return f'"{Path(sys.executable).resolve()}" --background'
     root = Path(project_root) if project_root else Path(__file__).resolve().parent.parent
     run_py = (root / "run.py").resolve()
     if python_exe is None:
         exe = Path(sys.executable)
         pythonw = exe.with_name("pythonw.exe")
         python_exe = str(pythonw if pythonw.exists() else exe)
-    return f'"{python_exe}" "{run_py}"'
+    return f'"{python_exe}" "{run_py}" --background'
 
 
 class Autostart:

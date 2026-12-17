@@ -33,6 +33,11 @@ class Storage:
             except Exception:  # noqa: BLE001
                 pass
 
+    def read(self, fn):
+        """在存储锁内对连接执行只读查询（界面线程读取用，避免与采集写入并发）。"""
+        with self._lock:
+            return fn(self.conn)
+
     # ------------------------------------------------------------ meta
     def get_meta(self, key: str, default=None):
         with self._lock:

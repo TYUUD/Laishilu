@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 
@@ -126,7 +127,8 @@ class Collector:
 
             fg = self.backend.get_foreground_info()
             res = self.catalog.resolve(fg.process_name, fg.exe_path, fg.window_title, fg.class_name, fg.pid)
-            if not res.track:
+            # 不统计自己（主界面/设置窗口在前台时不该把「来时路」记成正在使用的软件）
+            if not res.track or int(fg.pid or 0) == os.getpid():
                 self._close_session(now)
                 self._active_prev = None
                 self._fg_game_pid = None

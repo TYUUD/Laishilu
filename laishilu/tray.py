@@ -1,7 +1,8 @@
 """tray：Windows 托盘图标 + 右键菜单（纯 ctypes Win32，无第三方库）。
 
-菜单：暂停采集 / 恢复采集、打开年度报告、打开数据目录、设置…、退出。
-左键双击：打开年度报告。
+菜单：打开主界面、暂停/恢复采集、打开年度报告、打开数据目录、设置…、退出。
+左键单击 / 双击：打开主界面（软件内窗口，展示已记录的数据）。
+再次启动 exe：通过 activate_existing() 通知已在运行的实例把主界面带到前台。
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ ID_OPEN_REPORT = 2
 ID_OPEN_DIR = 3
 ID_EXIT = 4
 ID_SETTINGS = 5
+ID_SHOW_DASHBOARD = 6
+TRAY_CLASS_NAME = "LaishiluTrayWnd"
 
 IS_WINDOWS = __import__("sys").platform == "win32"
 
@@ -100,14 +103,24 @@ if IS_WINDOWS:
     user32.DestroyWindow.restype = wt.BOOL
     user32.RegisterWindowMessageW.argtypes = [wt.LPCWSTR]
     user32.RegisterWindowMessageW.restype = wt.UINT
+    user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    user32.FindWindowW.restype = wt.HWND
     shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
     shell32.Shell_NotifyIconW.restype = wt.BOOL
 
-    class TrayApp:
-        """托盘窗口。controller 需实现：is_paused 属性、pause()、resume()、open_report()、
-        open_data_dir()、open_settings()、shutdown()。"""
+    def activate_existing() -> bool:
+        """把已在运行的实例的主界面带到前台；没有运行中的实例时返回 False。"""
+        hwnd = user32.FindWindowW(TRAY_CLASS_NAME, None)
+        if not hwnd:
+            return False
+        user32.PostMessageW(hwnd, WM_COMMAND, ID_SHOW_DASHBOARD, 0)
+        return True
 
-        CLASS_NAME = "LaishiluTrayWnd"
+    class TrayApp:
+        """托盘窗口。controller 需实现：is_paused 属性、pause()、resume()、open_dashboard()、
+        open_report()、open_data_dir()、open_settings()、shutdown()。"""
+
+        CLASS_NAME = TRAY_CLASS_NAME
 
         def __init__(self, controller, tooltip: str = "来时路 · 记录你走过的每一步"):
             self.controller = controller
@@ -180,8 +193,10 @@ if IS_WINDOWS:
                     ev = int(lparam) & 0xFFFF
                     if ev in (WM_RBUTTONUP, WM_CONTEXTMENU):
                         self._show_menu()
-                    elif ev in (WM_LBUTTONDBLCLK, WM_LBUTTONUP):
-                        self._on_open_report()
+                    elif ev == WM_LBUTTONUP:
+                        self._on_open_dashboard()
+                    elif ev == WM_LBUTTONDBLCLK:
+                        self._on_open_dashboard()
                     return 0
                 if msg == WM_COMMAND:
                     self._on_command(int(wparam) & 0xFFFF)
@@ -202,6 +217,8 @@ if IS_WINDOWS:
         def _show_menu(self) -> None:
             menu = user32.CreatePopupMenu()
             paused = bool(self.controller.is_paused)
+            user32.AppendMenuW(menu, MF_STRING, ID_SHOW_DASHBOARD, "打开主界面")
+            user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, ID_PAUSE, "恢复采集" if paused else "暂停采集")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, ID_OPEN_REPORT, "打开年度报告")
@@ -219,7 +236,9 @@ if IS_WINDOWS:
                 self._on_command(int(cmd))
 
         def _on_command(self, cmd: int) -> None:
-            if cmd == ID_PAUSE:
+            if cmd == ID_SHOW_DASHBOARD:
+                self._on_open_dashboard()
+            elif cmd == ID_PAUSE:
                 if self.controller.is_paused:
                     self.controller.resume()
                 else:
@@ -240,6 +259,12 @@ if IS_WINDOWS:
             except Exception:  # noqa: BLE001
                 log.exception("open settings failed")
 
+        def _on_open_dashboard(self) -> None:
+            try:
+                self.controller.open_dashboard()
+            except Exception:  # noqa: BLE001
+                log.exception("open dashboard failed")
+
         def _on_open_report(self) -> None:
             try:
                 self.controller.open_report()
@@ -247,6 +272,9 @@ if IS_WINDOWS:
                 log.exception("open report failed")
 
 else:  # 非 Windows 占位
+
+    def activate_existing() -> bool:  # type: ignore[no-redef]
+        return False
 
     class TrayApp:  # type: ignore[no-redef]
         def __init__(self, controller, tooltip: str = ""):
