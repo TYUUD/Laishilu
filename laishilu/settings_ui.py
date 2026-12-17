@@ -128,6 +128,8 @@ if IS_WINDOWS:
     user32.MessageBoxW.restype = ctypes.c_int
     user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
     user32.FindWindowW.restype = wt.HWND
+    user32.GetDpiForSystem.argtypes = []
+    user32.GetDpiForSystem.restype = wt.UINT
 
     # 窗口样式常量
     WS_POPUP = 0x80000000
@@ -205,6 +207,16 @@ if IS_WINDOWS:
             icon = user32.LoadIconW(None, ctypes.c_void_p(32512))  # IDI_APPLICATION
         return icon
 
+    def _ui_scale() -> float:
+        """当前系统 DPI 相对 96 的缩放（进程 DPI 感知后用于放大对话框与字体）。"""
+        try:
+            dpi = int(user32.GetDpiForSystem())
+            if dpi > 0:
+                return dpi / 96.0
+        except Exception:  # noqa: BLE001
+            pass
+        return 1.0
+
     def prompt_autostart() -> bool:
         """弹出「是否开启开机自启」，默认按钮为「否」（高亮）。返回 True=是，False=否。"""
         flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND
@@ -256,6 +268,7 @@ if IS_WINDOWS:
             self.result: bool | None = None
             self._font = None
             self._font_bold = None
+            self._s = 1.0
 
         # ---- 显示（模态消息循环，直到关闭） ----
         def show(self) -> bool | None:
@@ -264,7 +277,9 @@ if IS_WINDOWS:
             _ensure_class(hinst)
             style = WS_POPUP | WS_CAPTION | WS_SYSMENU
             exstyle = WS_EX_DLGMODALFRAME
-            rc = wt.RECT(0, 0, self.CLIENT_W, self.CLIENT_H)
+            self._s = _ui_scale()
+            rc = wt.RECT(0, 0, int(round(self.CLIENT_W * self._s)),
+                         int(round(self.CLIENT_H * self._s)))
             user32.AdjustWindowRectEx(ctypes.byref(rc), style, False, exstyle)
             w, h = rc.right - rc.left, rc.bottom - rc.top
             sw, sh = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
@@ -314,20 +329,28 @@ if IS_WINDOWS:
             return hwnd
 
         def _build_controls(self, hinst) -> None:
-            self._font_bold = self._make_font(-19, FW_SEMIBOLD)
-            self._font = self._make_font(-13, FW_NORMAL)
+            s = self._s or 1.0
+
+            def S(v: float) -> int:
+                return int(round(v * s))
+
+            self._font_bold = self._make_font(-S(19), FW_SEMIBOLD)
+            self._font = self._make_font(-S(13), FW_NORMAL)
             if not self._font:
                 self._font = gdi32.GetStockObject(DEFAULT_GUI_FONT)
             bold = self._font_bold or self._font
 
-            self._mk("STATIC", "开机自动启动", SS_LEFT | SS_NOPREFIX, 24, 20, 412, 30, 0, bold)
+            self._mk("STATIC", "开机自动启动", SS_LEFT | SS_NOPREFIX,
+                     S(24), S(20), S(412), S(30), 0, bold)
             self.chk = self._mk("BUTTON", "登录 Windows 后自动启动来时路",
-                                BS_AUTOCHECKBOX | WS_TABSTOP, 24, 62, 412, 24,
+                                BS_AUTOCHECKBOX | WS_TABSTOP, S(24), S(62), S(412), S(24),
                                 ID_CHECK_AUTOSTART, self._font)
-            self.hint = self._mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 24, 98, 412, 112,
+            self.hint = self._mk("STATIC", "", SS_LEFT | SS_NOPREFIX, S(24), S(98), S(412), S(112),
                                  ID_LBL_HINT, self._font)
-            self._mk("BUTTON", "保存", BS_DEFPUSHBUTTON | WS_TABSTOP, 348, 226, 88, 30, IDOK, self._font)
-            self._mk("BUTTON", "取消", BS_PUSHBUTTON | WS_TABSTOP, 256, 226, 80, 30, IDCANCEL, self._font)
+            self._mk("BUTTON", "保存", BS_DEFPUSHBUTTON | WS_TABSTOP,
+                     S(348), S(226), S(88), S(30), IDOK, self._font)
+            self._mk("BUTTON", "取消", BS_PUSHBUTTON | WS_TABSTOP,
+                     S(256), S(226), S(80), S(30), IDCANCEL, self._font)
 
             try:
                 enabled = bool(self._auto.status())

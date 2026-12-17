@@ -674,10 +674,18 @@ class AcceptanceTests(unittest.TestCase):
     # ---------------------------------------------------------- FR-15
     def test_fr15_dashboard_window(self):
         import ctypes.wintypes as wt
-        from laishilu.dashboard_ui import (TAB_W, TAB_X, TAB_Y, DashboardWindow, build_dashboard_data,
-                                           fmt_short, range_bounds, user32 as u32)
+        from laishilu.dashboard_ui import (DEFAULT_H, DEFAULT_W, MIN_H, MIN_W, DashboardWindow,
+                                           build_dashboard_data, compute_layout, fmt_short,
+                                           range_bounds, user32 as u32)
         u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
         u32.GetWindowTextW.restype = ctypes.c_int
+        u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+        u32.GetWindowLongW.restype = ctypes.c_long
+        u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        u32.GetWindowRect.restype = wt.BOOL
+        u32.MoveWindow.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, wt.BOOL]
+        u32.MoveWindow.restype = wt.BOOL
 
         # 1) 时间范围边界（本地时区）
         now = local_ts(2026, 12, 17, 23, 3, 0)  # 周四
@@ -694,6 +702,12 @@ class AcceptanceTests(unittest.TestCase):
         # 2) 数据聚合与年度报告一致，最近记录按时间倒序截断
         env = make_env()
         seed.seed_sample(env.st.conn)
+        # 混入一条「来时路」自身的记录：不应进入任何统计 / 排行榜 / 最近记录，只在角落单独统计
+        env.st.conn.execute(
+            "INSERT INTO usage_events(app_name, process_name, pid, window_title, start_ts, end_ts, "
+            "duration_sec, idle_sec, category, game_name) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("来时路 - 电脑使用习惯记录与年度总结", "来时路.exe", 1, "来时路",
+             local_ts(2026, 12, 17, 22, 0, 0), local_ts(2026, 12, 17, 22, 5, 0), 300, 0, "other", None))
         env.st.conn.commit()
         start, end = range_bounds("year", env.clock.t)
         got = build_dashboard_data(env.st.conn, start, end, recent_limit=4)
@@ -704,9 +718,54 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(got["hourly"], exp["hourly"])
         exp_recent = rows(env.st.conn,
                           "SELECT app_name, start_ts FROM usage_events WHERE start_ts >= ? AND start_ts < ? "
+                          "AND app_name NOT LIKE '来时路%' "
                           "ORDER BY start_ts DESC, id DESC LIMIT 4", (start, end))
         self.assertEqual([(r["app_name"], r["start_ts"]) for r in got["recent"]], exp_recent)
         self.assertEqual(len(got["recent"]), 4)
+        # 自身被排除：不在软件排行 / 最近记录 / 分类统计里，只在 self_usage 里单独给出
+        self.assertNotIn("来时路", [a["app_name"] for a in got["top_apps"]])
+        self.assertNotIn("来时路", [r["app_name"] for r in got["recent"]])
+        self.assertEqual(got["self_usage"]["active_sec"], 300)
+        self.assertEqual(got["self_usage"]["sessions"], 1)
+        self.assertEqual(sum(c["active_sec"] for c in got["categories"]),
+                         got["kpis"]["active_sec"])
+        # 独立游戏排行榜：只含游戏、按前台时长降序，不混进软件排行
+        self.assertEqual([g["game_name"] for g in got["games"]], ["Counter-Strike 2", "原神"])
+        self.assertEqual(got["games"][0]["foreground_sec"], 4800)
+        self.assertNotIn("Counter-Strike 2", [a["app_name"] for a in got["top_apps"]])
+
+        # 2.5) 自适应布局：宽屏两行 / 紧凑三行，卡片都在客户区内且互不重叠
+        def _overlap(a, b):
+            return (a[0] < b[0] + b[2] and b[0] < a[0] + a[2]
+                    and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
+
+        keys = ("apps", "games", "categories", "hourly", "recent")
+        for (lw, lh), wide in (((DEFAULT_W, DEFAULT_H), True), ((MIN_W, MIN_H), False),
+                               ((1800, 1000), True)):
+            lay = compute_layout(lw, lh)
+            self.assertEqual(lay["wide"], wide, f"{lw}x{lh}")
+            rects = [lay[k] for k in keys] + list(lay["kpis"])
+            for (x, y, rw, rh) in rects:
+                self.assertGreaterEqual(x, -0.01)
+                self.assertGreaterEqual(y, -0.01)
+                self.assertLessEqual(x + rw, lw + 0.01, f"{lw}x{lh} 超出右边界")
+                self.assertLessEqual(y + rh, lh + 0.01, f"{lw}x{lh} 超出下边界")
+                self.assertGreater(rw, 40)
+                self.assertGreater(rh, 80)
+            for i in range(len(rects)):
+                for j in range(i + 1, len(rects)):
+                    self.assertFalse(_overlap(rects[i], rects[j]), f"卡片重叠 {lw}x{lh}: {i},{j}")
+        lay_w = compute_layout(DEFAULT_W, DEFAULT_H)
+        lay_c = compute_layout(MIN_W, MIN_H)
+        # 宽屏：软件排行与游戏排行并排（同 y、左软件右游戏）；紧凑：最近记录通栏
+        self.assertAlmostEqual(lay_w["apps"][1], lay_w["games"][1])
+        self.assertLess(lay_w["apps"][0], lay_w["games"][0])
+        self.assertAlmostEqual(lay_c["recent"][2], MIN_W - 48)
+        self.assertLess(lay_c["apps"][3], lay_w["apps"][3])
+        # 超大窗口内容区限宽并居中
+        lay_big = compute_layout(2560, 1369)
+        self.assertLessEqual(lay_big["content_w"], 1440 + 0.01)
+        self.assertGreater(lay_big["x0"], 100)
 
         # 3) 主界面窗口：真实创建、切时间段、点底部按钮、关闭
         class Ctl:
@@ -753,10 +812,21 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(buf.value, "来时路 · 使用记录")
         self.assertEqual(win.range_key, "today")
 
-        # 点击第 4 个分段「今年」→ 切换区间并刷新数据
-        tx = TAB_X + 3 + 3 * TAB_W + TAB_W // 2
-        ty = TAB_Y + 15
-        u32.PostMessageW(hwnd, 0x0202, 0, (ty << 16) | tx)  # WM_LBUTTONUP
+        # 可拖拽缩放 / 最大化：窗口样式包含 WS_THICKFRAME 与 WS_MAXIMIZEBOX
+        style = u32.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF
+        self.assertTrue(style & 0x00040000, "窗口应可拖拽缩放")
+        self.assertTrue(style & 0x00010000, "窗口应可最大化")
+
+        # 等首次绘制拿到分段命中区域，点击第 4 个分段「今年」→ 切换区间并刷新数据
+        for _ in range(80):
+            if len(win._tab_rects) == 4:
+                break
+            time.sleep(0.05)
+        self.assertEqual([t[4] for t in win._tab_rects], ["today", "week", "month", "year"])
+        sc = win._dpi_scale or 1.0
+        tab_x, tab_y, tab_w, tab_h, _ = win._tab_rects[3]
+        mx, my = int(round((tab_x + tab_w / 2) * sc)), int(round((tab_y + tab_h / 2) * sc))
+        u32.PostMessageW(hwnd, 0x0202, 0, (my << 16) | mx)  # WM_LBUTTONUP
         for _ in range(80):
             if win.range_key == "year" and win.data and win.data["kpis"]["sessions"] == exp["kpis"]["sessions"]:
                 break
@@ -773,12 +843,32 @@ class AcceptanceTests(unittest.TestCase):
         btn = {a: (x, y, w, h) for x, y, w, h, a in win._hit_buttons}
         self.assertEqual(set(btn), {"report", "dir", "settings"})
         bx, by, bw, bh = btn["report"]
-        u32.PostMessageW(hwnd, 0x0202, 0, ((by + bh // 2) << 16) | (bx + bw // 2))
+        bmx = int(round((bx + bw / 2) * sc))
+        bmy = int(round((by + bh / 2) * sc))
+        u32.PostMessageW(hwnd, 0x0202, 0, (bmy << 16) | bmx)
         for _ in range(60):
             if "open_report" in ctl.calls:
                 break
             time.sleep(0.05)
         self.assertEqual(ctl.calls, ["open_report"])
+
+        # 拖拽缩放：缩小到最小尺寸附近 → 切到紧凑布局；恢复原尺寸 → 回到宽屏布局
+        rc = wt.RECT()
+        u32.GetWindowRect(hwnd, ctypes.byref(rc))
+        mw, mh = win._min_track_size()
+        u32.MoveWindow(hwnd, rc.left, rc.top, mw + 120, mh + 120, True)
+        for _ in range(80):
+            if win._layout and win._layout.get("wide") is False:
+                break
+            time.sleep(0.05)
+        self.assertFalse(win._layout.get("wide"), "缩小窗口后应切换为紧凑布局")
+        self.assertTrue(u32.IsWindow(hwnd))
+        u32.MoveWindow(hwnd, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, True)
+        for _ in range(80):
+            if win._layout.get("wide") is True:
+                break
+            time.sleep(0.05)
+        self.assertTrue(win._layout.get("wide"), "放大窗口后应恢复宽屏布局")
 
         # 暂停状态下重绘不报错
         ctl.is_paused = True
@@ -804,6 +894,11 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("activate_existing", app_src)
         col_src = (ROOT / "laishilu" / "collector.py").read_text(encoding="utf-8")
         self.assertIn("os.getpid()", col_src)
+        ui_src = (ROOT / "laishilu" / "dashboard_ui.py").read_text(encoding="utf-8")
+        self.assertIn("enable_dpi_awareness", app_src)
+        self.assertIn("SetProcessDpiAwarenessContext", ui_src)
+        self.assertIn("HALFTONE", ui_src)          # 超采样抗锯齿
+        self.assertIn("游戏排行榜", ui_src)
 
     # ---------------------------------------------------------- FR-12
     def test_fr12_compliance(self):
@@ -933,7 +1028,8 @@ FR_META = {
     "test_fr12_compliance": ("FR-12", "红线：仅标准库、无保存弹窗、无管理员、无改系统时间"),
     "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
     "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
-    "test_fr15_dashboard_window": ("FR-15", "主界面：软件内窗口展示已记录数据，今日/本周/本月/今年切换、按钮、自动刷新、单实例唤起"),
+    "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮、自动刷新、单实例唤起；"
+                                           "可拖拽缩放 + 自适应布局 + 抗锯齿；排除自身（角落展示）；独立游戏排行榜"),
 }
 
 

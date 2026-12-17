@@ -229,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
 
     config = Config(args.data_dir)
     setup_logging(config)
+    # 声明 DPI 感知（尽量早，在任何窗口创建之前）：高 DPI 屏幕下界面保持清晰
+    from .dashboard_ui import enable_dpi_awareness
+    enable_dpi_awareness()
 
     if args.tick_once:
         app = LaishiluApp(config)

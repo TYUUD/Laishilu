@@ -8,7 +8,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import __app_name__
 from .config import CATEGORIES
+
+# 「来时路」自身的记录不进入任何统计 / 排行榜（主界面只在角落单独展示自身时长）
+SELF_MATCH_SQL = (
+    "(COALESCE(process_name, '') IN ('来时路.exe', 'Laishilu.exe', 'laishilu.exe') "
+    "OR COALESCE(app_name, '') LIKE '来时路%')"
+)
+NOT_SELF_SQL = f"AND NOT {SELF_MATCH_SQL}"
 
 CAT_COLORS = {
     "work": "#6366f1",
@@ -65,10 +73,10 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         f"COUNT(DISTINCT CASE WHEN game_name IS NULL THEN app_name END) AS app_count, "
         f"COUNT(DISTINCT game_name) AS game_count, "
         f"COUNT(DISTINCT date(start_ts, 'unixepoch', 'localtime')) AS active_days "
-        f"FROM usage_events {where}", rng).fetchone()
+        f"FROM usage_events {where} {NOT_SELF_SQL}", rng).fetchone()
     game_sec = conn.execute(
-        f"SELECT COALESCE(SUM(duration_sec),0) FROM usage_events {where} AND game_name IS NOT NULL",
-        rng).fetchone()[0]
+        f"SELECT COALESCE(SUM(duration_sec),0) FROM usage_events {where} AND game_name IS NOT NULL "
+        f"{NOT_SELF_SQL}", rng).fetchone()[0]
 
     # 区间自然天数
     first_day = datetime.fromtimestamp(int(start_ts)).date()
@@ -77,7 +85,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
 
     peak = conn.execute(
         f"SELECT date(start_ts, 'unixepoch', 'localtime') AS d, SUM(duration_sec) AS s "
-        f"FROM usage_events {where} GROUP BY d ORDER BY s DESC LIMIT 1", rng).fetchone()
+        f"FROM usage_events {where} {NOT_SELF_SQL} GROUP BY d ORDER BY s DESC LIMIT 1", rng).fetchone()
 
     kpis = {
         "active_sec": int(k["active_sec"] or 0),
@@ -98,7 +106,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
          "active_sec": int(r["active_sec"] or 0), "sessions": int(r["sessions"] or 0)}
         for r in conn.execute(
             f"SELECT app_name, MAX(category) AS category, SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
-            f"FROM usage_events {where} AND game_name IS NULL "
+            f"FROM usage_events {where} AND game_name IS NULL {NOT_SELF_SQL} "
             f"GROUP BY app_name ORDER BY active_sec DESC, app_name LIMIT 15", rng)
     ]
 
@@ -107,34 +115,34 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
          "sessions": int(r["sessions"] or 0)}
         for r in conn.execute(
             f"SELECT category, SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
-            f"FROM usage_events {where} GROUP BY category ORDER BY active_sec DESC", rng)
+            f"FROM usage_events {where} {NOT_SELF_SQL} GROUP BY category ORDER BY active_sec DESC", rng)
     ]
 
     monthly = [0] * 12
     for r in conn.execute(
             f"SELECT CAST(strftime('%m', start_ts, 'unixepoch', 'localtime') AS INTEGER) AS m, "
-            f"SUM(duration_sec) AS s FROM usage_events {where} GROUP BY m", rng):
+            f"SUM(duration_sec) AS s FROM usage_events {where} {NOT_SELF_SQL} GROUP BY m", rng):
         if 1 <= int(r["m"]) <= 12:
             monthly[int(r["m"]) - 1] = int(r["s"] or 0)
 
     hourly = [0] * 24
     for r in conn.execute(
             f"SELECT CAST(strftime('%H', start_ts, 'unixepoch', 'localtime') AS INTEGER) AS h, "
-            f"SUM(duration_sec) AS s FROM usage_events {where} GROUP BY h", rng):
+            f"SUM(duration_sec) AS s FROM usage_events {where} {NOT_SELF_SQL} GROUP BY h", rng):
         if 0 <= int(r["h"]) <= 23:
             hourly[int(r["h"])] = int(r["s"] or 0)
 
     weekday = [0] * 7  # 周一=0 .. 周日=6
     for r in conn.execute(
             f"SELECT CAST(strftime('%w', start_ts, 'unixepoch', 'localtime') AS INTEGER) AS w, "
-            f"SUM(duration_sec) AS s FROM usage_events {where} GROUP BY w", rng):
+            f"SUM(duration_sec) AS s FROM usage_events {where} {NOT_SELF_SQL} GROUP BY w", rng):
         idx = (int(r["w"]) + 6) % 7
         weekday[idx] = int(r["s"] or 0)
 
     # 游戏：前台来自 usage_events，后台/运行来自 game_runs
     fg_rows = conn.execute(
         f"SELECT game_name, SUM(duration_sec) AS fg_sec, COUNT(*) AS sessions "
-        f"FROM usage_events {where} AND game_name IS NOT NULL GROUP BY game_name", rng).fetchall()
+        f"FROM usage_events {where} AND game_name IS NOT NULL {NOT_SELF_SQL} GROUP BY game_name", rng).fetchall()
     run_rows = conn.execute(
         f"SELECT game_name, MAX(platform) AS platform, SUM(running_sec) AS run_sec, "
         f"SUM(foreground_sec) AS run_fg_sec, COUNT(*) AS launches "
@@ -169,7 +177,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         for r in conn.execute(
             f"SELECT process_name, SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
             f"FROM usage_events {where} AND process_name != '' AND lower(app_name) = lower(process_name) "
-            f"GROUP BY process_name ORDER BY active_sec DESC LIMIT 20", rng)
+            f"{NOT_SELF_SQL} GROUP BY process_name ORDER BY active_sec DESC LIMIT 20", rng)
     ]
 
     return {
@@ -177,7 +185,18 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         "kpis": kpis, "top_apps": top_apps, "categories": categories,
         "monthly": monthly, "hourly": hourly, "weekday": weekday,
         "games": games, "unknown": unknown,
+        "self_usage": self_usage(conn, start_ts, end_ts),
     }
+
+
+def self_usage(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> dict:
+    """单独统计「来时路」自身的会话（不计入排行榜，只在主界面角落展示）。"""
+    r = conn.execute(
+        f"SELECT COALESCE(SUM(duration_sec), 0) AS active_sec, COUNT(*) AS sessions "
+        f"FROM usage_events WHERE start_ts >= ? AND start_ts < ? AND {SELF_MATCH_SQL}",
+        (int(start_ts), int(end_ts))).fetchone()
+    return {"app_name": __app_name__, "active_sec": int(r["active_sec"] or 0),
+            "sessions": int(r["sessions"] or 0)}
 
 
 # ---------------------------------------------------------------- SVG 组件

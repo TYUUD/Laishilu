@@ -18,6 +18,7 @@ release/
 exe_test_dir.txt
 
 # 编辑器 / 系统
+*.miora
 .idea/
 .vscode/
 .DS_Store
