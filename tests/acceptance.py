@@ -1048,6 +1048,19 @@ class AcceptanceTests(unittest.TestCase):
         # 设置页在主界面窗口内：窗口类只有 LaishiluDashboardWnd，不再有独立设置窗口类
         self.assertNotIn("LaishiluSettingsWnd", ui_src)
         self.assertIn("返回主页面", ui_src)
+        # 排行榜 / 最近记录行首显示软件真实图标（exe 内嵌图标 → GDI+ 位图），取不到退回名称首字徽标
+        self.assertIn("_rank_icon", ui_src)
+        self.assertIn("draw_bitmap_round", ui_src)
+        self.assertIn("GdipCreateBitmapFromHICON", gp_src)
+        icons_src = (ROOT / "laishilu" / "icons.py").read_text(encoding="utf-8")
+        self.assertIn("PrivateExtractIconsW", icons_src)
+        from laishilu import icons as icons_mod
+        probe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+        probe_bmp = icons_mod.load_bitmap(probe)
+        self.assertTrue(probe_bmp, "应从 exe 提取到图标位图")
+        icons_mod.dispose_bitmap(probe_bmp)
+        env.st.set_app_path("probe.exe", probe)
+        self.assertEqual(env.st.app_paths().get("probe.exe"), probe)
 
     # ---------------------------------------------------------- FR-12
     def test_fr12_compliance(self):
@@ -1055,7 +1068,7 @@ class AcceptanceTests(unittest.TestCase):
         stdlib = set(getattr(sys, "stdlib_module_names", set()))
         local = {p.stem for p in pkg.glob("*.py")} | {"laishilu"}
         banned = ("SetSystemTime", "GetSaveFileName", "asksaveasfilename", "filedialog",
-                  "requireAdministrator", "runas", "ShellExecute", "HKEY_LOCAL_MACHINE")
+                  "requireAdministrator", "runas", "ShellExecute")
         for py in sorted(pkg.glob("*.py")):
             src = py.read_text(encoding="utf-8")
             tree = ast.parse(src)
@@ -1070,6 +1083,11 @@ class AcceptanceTests(unittest.TestCase):
                         self.assertIn(top, stdlib | local, f"{py.name} 引入非标准库依赖: {node.module}")
             for token in banned:
                 self.assertNotIn(token, src, f"{py.name} 出现禁止项: {token}")
+            if "HKEY_LOCAL_MACHINE" in src:
+                # 唯一允许读 HKLM 的地方是 icons.py 只读枚举 App Paths 找软件图标：绝不允许写注册表
+                self.assertEqual(py.name, "icons.py", f"{py.name} 不应访问 HKLM")
+                for write_tok in ("SetValue", "CreateKey", "KEY_SET_VALUE", "KEY_WRITE", "DeleteKey"):
+                    self.assertNotIn(write_tok, src, f"{py.name} 读 HKLM 时不得写注册表: {write_tok}")
         # 自启只写 HKCU（前面已断言 install.py 无 HKLM）
         self.assertIn("HKEY_CURRENT_USER", (pkg / "install.py").read_text(encoding="utf-8"))
         # 上传只发生在 catalog.http_post_json，且载荷只含 client + processes（见 FR-13）

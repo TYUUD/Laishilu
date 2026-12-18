@@ -79,6 +79,25 @@ class Storage:
                               (window_title, int(event_id)))
             self.conn.commit()
 
+    # ------------------------------------------------------------ app_paths（进程 -> exe 路径，取图标用）
+    def set_app_path(self, process_name: str, exe_path: str, updated_at: int | None = None) -> None:
+        if not process_name or not exe_path:
+            return
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO app_paths(process_name, exe_path, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(process_name) DO UPDATE SET exe_path = excluded.exe_path, "
+                "updated_at = excluded.updated_at",
+                (str(process_name), str(exe_path),
+                 int(updated_at if updated_at is not None else time.time())))
+            self.conn.commit()
+
+    def app_paths(self) -> dict[str, str]:
+        """返回 {进程名(小写): exe 路径}。"""
+        with self._lock:
+            rows = self.conn.execute("SELECT process_name, exe_path FROM app_paths").fetchall()
+        return {str(r["process_name"]).lower(): r["exe_path"] for r in rows if r["exe_path"]}
+
     def update_event(self, event_id: int, end_ts: int, duration_sec: int, idle_sec: int = 0) -> None:
         with self._lock:
             self.conn.execute(

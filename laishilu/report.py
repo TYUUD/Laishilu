@@ -103,9 +103,11 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
 
     top_apps = [
         {"app_name": r["app_name"], "category": r["category"] or "other",
+         "process_name": r["process_name"] or "",
          "active_sec": int(r["active_sec"] or 0), "sessions": int(r["sessions"] or 0)}
         for r in conn.execute(
-            f"SELECT app_name, MAX(category) AS category, SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
+            f"SELECT app_name, MAX(category) AS category, MAX(process_name) AS process_name, "
+            f"SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
             f"FROM usage_events {where} AND game_name IS NULL {NOT_SELF_SQL} "
             f"GROUP BY app_name ORDER BY active_sec DESC, app_name LIMIT 15", rng)
     ]
@@ -141,10 +143,12 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
 
     # 游戏：前台来自 usage_events，后台/运行来自 game_runs
     fg_rows = conn.execute(
-        f"SELECT game_name, SUM(duration_sec) AS fg_sec, COUNT(*) AS sessions "
+        f"SELECT game_name, MAX(process_name) AS process_name, SUM(duration_sec) AS fg_sec, "
+        f"COUNT(*) AS sessions "
         f"FROM usage_events {where} AND game_name IS NOT NULL {NOT_SELF_SQL} GROUP BY game_name", rng).fetchall()
     run_rows = conn.execute(
-        f"SELECT game_name, MAX(platform) AS platform, SUM(running_sec) AS run_sec, "
+        f"SELECT game_name, MAX(platform) AS platform, MAX(process_name) AS process_name, "
+        f"MAX(exe_path) AS exe_path, SUM(running_sec) AS run_sec, "
         f"SUM(foreground_sec) AS run_fg_sec, COUNT(*) AS launches "
         f"FROM game_runs {where} GROUP BY game_name", rng).fetchall()
     runs = {r["game_name"]: r for r in run_rows}
@@ -158,6 +162,9 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         bg = max(0, run_sec - run_fg)
         games.append({
             "game_name": name, "platform": (run["platform"] if run and run["platform"] else ""),
+            "process_name": ((run["process_name"] if run and run["process_name"] else "")
+                             or r["process_name"] or ""),
+            "exe_path": (run["exe_path"] if run and run["exe_path"] else "") or "",
             "foreground_sec": fg, "background_sec": bg, "running_sec": max(run_sec, fg),
             "sessions": int(r["sessions"] or 0), "launches": int(run["launches"] or 0) if run else 0,
         })
@@ -166,6 +173,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         run_fg = int(run["run_fg_sec"] or 0)
         games.append({
             "game_name": name, "platform": run["platform"] or "",
+            "process_name": run["process_name"] or "", "exe_path": run["exe_path"] or "",
             "foreground_sec": 0, "background_sec": max(0, run_sec - run_fg), "running_sec": run_sec,
             "sessions": 0, "launches": int(run["launches"] or 0),
         })

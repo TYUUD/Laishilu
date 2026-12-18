@@ -7,7 +7,7 @@
 <p align="center">记录你走过的每一步 —— Windows 电脑使用习惯记录与年度总结</p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.0-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.2.0-2c5364">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -18,15 +18,15 @@
 
 > **关于本项目 / About this project**
 >
-> **中文**：这是「来时路」的第一个公开版本 v0.1.0。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
+> **中文**：这是「来时路」的当前版本 v0.2.0（首个公开版本 v0.1.0 已冻结存档）。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
 >
-> **English**: This is the first public release (v0.1.0) of Laishilu. The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **English**: This is the current release (v0.2.0) of Laishilu (v0.1.0 was the first public release and stays archived). The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 
 > 自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。设置里可以查看数据位置、更改存档位置、一键重置并开一份新存档。
 
 ## 它能做什么
 
-- **软件内主界面**：打开软件就能看到已记录的数据——活跃时长、使用过的软件、**软件使用排行**、独立的**游戏排行榜**、分类占比、最近记录、活跃时段分布；支持「今日 / 本周 / 本月 / 今年」切换，每 5 秒自动刷新，关掉窗口后继续在托盘安静记录。窗口可自由拖拽缩放 / 最大化，布局随窗口尺寸与显示器 DPI 自适应；所有圆角卡片、徽标、圆点、进度条、勾选标记都用 GDI+ 矢量抗锯齿路径直接绘制（任意尺寸重绘都清晰），文本用 GDI ClearType 渲染并内置思源黑体（Laishilu Sans，SIL OFL 1.1）。「来时路」自身不计入任何统计与排行榜，只在左下角单独显示自身时长。**设置页整合在主界面同一个窗口内**，点底部「设置」切换，右上角「← 返回主页面」。
+- **软件内主界面**：打开软件就能看到已记录的数据——活跃时长、使用过的软件、**软件使用排行**、独立的**游戏排行榜**、分类占比、最近记录、活跃时段分布，排行榜与最近记录行首显示软件 / 游戏真实图标（从 exe 内嵌图标提取，纯本地）；支持「今日 / 本周 / 本月 / 今年」切换，每 5 秒自动刷新，关掉窗口后继续在托盘安静记录。窗口可自由拖拽缩放 / 最大化，布局随窗口尺寸与显示器 DPI 自适应；所有圆角卡片、徽标、圆点、进度条、勾选标记都用 GDI+ 矢量抗锯齿路径直接绘制（任意尺寸重绘都清晰），文本用 GDI ClearType 渲染并内置思源黑体（Laishilu Sans，SIL OFL 1.1）。「来时路」自身不计入任何统计与排行榜，只在左下角单独显示自身时长。**设置页整合在主界面同一个窗口内**，点底部「设置」切换，右上角「← 返回主页面」。
 - **记录软件使用时长**：前台窗口轮询（默认 5 秒），记下每个软件用了多久、开了多少次、分到哪类（办公 / 学习 / 浏览 / 通讯 / 影音娱乐 / 游戏 / 其他）。
 - **只统计你认识的软件**：系统壳组件、输入法、锁屏、后台服务默认不统计；UWP 应用还原成真实名称；文件资源管理器只算文件夹窗口。
 - **游戏识别**：前台游戏按「`games.json` → 识别目录 → Steam/Epic 本地清单 → 内置名单 → 安装路径」识别游戏名和平台（Steam / Epic / WeGame / GOG / Xbox / Ubisoft / EA / 独立），并额外记录游戏**后台运行时长**。
@@ -41,7 +41,7 @@
 
 ### 方式一：直接用打包好的 exe（推荐）
 
-1. 下载 Release 里的 `Laishilu-v0.1.0-win64.zip` 并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
+1. 下载 Release 里的 `Laishilu-v0.2.0-win64.zip` 并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
 2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口，启动后直接打开**软件内主界面**，看到已经记录的数据；
 3. **首次运行会弹出提示**：说明「随 Windows 开机自动启动」的含义并询问是 / 否，**默认按钮是「否」（高亮）**，直接回车不会误开。选「是」才写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）；选「否」则什么都不改，下次启动不再重复询问；
 4. 之后在主界面底部「设置」或托盘右键 →「设置…」里随时可以修改（设置页在主界面同一个窗口内，右上角「← 返回主页面」，见下图）。
@@ -58,9 +58,9 @@
 
 - 顶部：深色品牌 + 灰色副标题 + 状态胶囊（绿色「正在记录」/ 琥珀色「已暂停」）+ 分段控件时间范围切换「今日 / 本周 / 本月 / 今年」（选中项白底药丸、深色加粗）；
 - 4 个指标卡：活跃时长（蓝色数字）、使用过的软件、游戏时长、空闲未计入；
-- **软件使用排行**（Top 6，不含游戏，分类标签 + 进度条；第 1 名橙色徽标/进度条，其余蓝色渐变）与**游戏排行榜**（Top 6，按前台游玩时长，显示平台标签）；
+- **软件使用排行**（Top 6，不含游戏；行首显示软件真实图标（24px 圆角，从 exe 提取，取不到用名称首字徽标），分类标签 + 进度条；第 1 名橙色进度条，其余蓝色渐变）与**游戏排行榜**（Top 6，按前台游玩时长，行首显示游戏图标，显示平台标签）；
 - 时间花在哪（分类占比堆叠条 + 图例）；
-- 最近记录（所选区间内最新 6 条会话，当前正在进行的会话标绿色「进行中」胶囊）、活跃时段分布（0–23 时柱状图，当前小时橙色高亮，右上角琥珀色「峰值」胶囊）；
+- 最近记录（所选区间内最新 6 条会话，行首显示软件图标，当前正在进行的会话标绿色「进行中」胶囊）、活跃时段分布（0–23 时柱状图，当前小时橙色高亮，右上角琥珀色「峰值」胶囊）；
 - 左下角白色胶囊：**来时路自身**的记录时长（自身不进排行榜，也不计入任何指标）；
 - 底部：统计区间 + 白色药丸按钮「数据目录」「设置」（点「设置」在同一个窗口内切到设置页）；年度报告可从托盘右键「打开年度报告」打开。
 - 每 5 秒自动刷新（数据或状态没变化时不重绘；整帧先画到离屏位图再一次性上屏，不会看到重绘闪烁）；数据只保存在本机。
@@ -234,7 +234,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 | FR-05 | 锁屏 / 睡眠不记录 | FR-12 | 硬性限制静态检查 |
 | FR-06 | 游戏前后台与平台识别 | FR-13 | 识别库自动同步与回填 |
 | FR-07 | 每日自动备份与轮转 | FR-14 | 首次弹窗询问开机自启（默认「否」）+ 设置界面开关与提示 |
-| FR-15 | 主界面展示已记录数据、区间切换、按钮与自动刷新；可缩放自适应布局、GDI+ 矢量抗锯齿、内置思源黑体、排除自身、游戏排行榜 | FR-16 | 设置页（整合在主界面窗口内）：数据位置显示与打开、存档位置可更改、重置数据（提示新存档路径并归档为只读新存档）、字体大小可调（小/中/大，默认中） |
+| FR-15 | 主界面展示已记录数据、区间切换、按钮与自动刷新；可缩放自适应布局、GDI+ 矢量抗锯齿、内置思源黑体、排除自身、游戏排行榜、软件图标显示 | FR-16 | 设置页（整合在主界面窗口内）：数据位置显示与打开、存档位置可更改、重置数据（提示新存档路径并归档为只读新存档）、字体大小可调（小/中/大，默认中） |
 
 ## 目录结构
 
@@ -276,14 +276,14 @@ demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 
 ```bat
 python -m pip install pyinstaller pillow   :: 仅打包时需要
-python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.1.0-win64.zip
+python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.2.0-win64.zip
 ```
 
-`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.1.0），并生成 `release/SHA256SUMS.txt`。
+`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.2.0），并生成 `release/SHA256SUMS.txt`。
 
 ## 推到 GitHub
 
-本仓库已托管在 GitHub：[TYUUD/Laishilu](https://github.com/TYUUD/Laishilu)，发布页：[Releases · v0.1.0](https://github.com/TYUUD/Laishilu/releases/tag/v0.1.0)。首次公开时用的是 `push_to_github.bat`（或手动 `git remote add origin https://github.com/TYUUD/Laishilu.git` + `git push -u origin main` + `git push origin v0.1.0`）。
+本仓库已托管在 GitHub：[TYUUD/Laishilu](https://github.com/TYUUD/Laishilu)，发布页：[Releases](https://github.com/TYUUD/Laishilu/releases)（当前最新 `v0.2.0`；`v0.1.0` 作为存档保留）。首次公开时用的是 `push_to_github.bat`（或手动 `git remote add origin https://github.com/TYUUD/Laishilu.git` + `git push -u origin main` + `git push origin v0.1.0`）。
 
 发新版本的步骤：
 

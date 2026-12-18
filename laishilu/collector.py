@@ -66,6 +66,7 @@ class Collector:
         self._fg_game_pid: int | None = None
         self._last_flush = 0
         self._last_game_scan = 0
+        self._path_seen: dict[str, str] = {}   # 进程名 -> 已落库的 exe 路径（主界面取图标用）
 
     # ------------------------------------------------------------ 状态查询
     @property
@@ -126,6 +127,13 @@ class Collector:
             self._idle = False
 
             fg = self.backend.get_foreground_info()
+            # 记住「进程名 -> exe 路径」，主界面排行榜用它在本地取软件图标（仅本地保存，不上传）
+            if fg.process_name and fg.exe_path and self._path_seen.get(fg.process_name) != fg.exe_path:
+                try:
+                    self.storage.set_app_path(fg.process_name, fg.exe_path, now)
+                    self._path_seen[fg.process_name] = fg.exe_path
+                except Exception:  # noqa: BLE001
+                    log.exception("record app path failed")
             if int(fg.pid or 0) == os.getpid():
                 # 「来时路」自身：照常记录（供主界面左下角「来时路自身」时长），
                 # 但用固定身份，所有统计 / 排行榜 / 最近记录 / 报告都通过 report.NOT_SELF_SQL 整体排除

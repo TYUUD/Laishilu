@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.0-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.2.0-2c5364">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -20,13 +20,13 @@
 
 > **About this project / 关于本项目**
 >
-> **EN** — This is the first public release (v0.1.0) of Laishilu. I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **EN** — This is the current release (v0.2.0) of Laishilu (v0.1.0 was the first public release and stays archived). I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 >
-> **中文** — 这是「来时路」的第一个公开版本 v0.1.0。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
+> **中文** — 这是「来时路」的当前版本 v0.2.0（首个公开版本 v0.1.0 已冻结存档）。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
 
 ## Features / 功能
 
-- **In-app dashboard**: open the app to see what has already been recorded — active time, apps used, **app usage ranking**, a separate **games ranking**, category share, recent sessions, and hourly activity; switch between Today / This Week / This Month / This Year. Refreshes every 5 s, keeps recording in the tray after the window is closed. Resizable and maximizable; layout adapts to window size and monitor DPI. All rounded cards, badges, dots, progress bars and check marks are drawn as GDI+ anti-aliased vector shapes; text uses GDI ClearType with a bundled Source Han Sans subset (Laishilu Sans, SIL OFL 1.1). The app does not rank itself — its own time appears only in a small pill at the bottom-left. Settings live in the **same window** (bottom "设置" button, top-right "← 返回主页面" to go back).
+- **In-app dashboard**: open the app to see what has already been recorded — active time, apps used, **app usage ranking**, a separate **games ranking**, category share, recent sessions, and hourly activity (rankings and recent sessions show each app's / game's real icon extracted from its exe, purely locally); switch between Today / This Week / This Month / This Year. Refreshes every 5 s, keeps recording in the tray after the window is closed. Resizable and maximizable; layout adapts to window size and monitor DPI. All rounded cards, badges, dots, progress bars and check marks are drawn as GDI+ anti-aliased vector shapes; text uses GDI ClearType with a bundled Source Han Sans subset (Laishilu Sans, SIL OFL 1.1). The app does not rank itself — its own time appears only in a small pill at the bottom-left. Settings live in the **same window** (bottom "设置" button, top-right "← 返回主页面" to go back).
 - **Tracks app usage**: foreground window polling (5 s by default) records how long each app was used, how many times it was opened, and its category (work / study / browsing / communication / entertainment / game / other).
 - **Only counts apps you actually understand**: shell components, IMEs, lock screen and background services are excluded; UWP apps are resolved to real names; File Explorer only counts folder windows.
 - **Game detection**: foreground games are identified via `games.json` → catalog → local Steam/Epic manifests → built-in list → install path, and platform (Steam / Epic / WeGame / GOG / Xbox / Ubisoft / EA / standalone); background run time is recorded separately.
@@ -41,7 +41,7 @@
 
 ### Option 1: use the packaged exe (recommended) / 方式一：直接用打包好的 exe
 
-1. Download `Laishilu-v0.1.0-win64.zip` from Releases and extract it; put the exe in a fixed folder (e.g. `D:\Laishilu\`) and run it. If you move the exe later, re-save the autostart setting in Settings. / 下载 Release 里的压缩包并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行；之后移动 exe 需在设置里重新保存一次开机自启。
+1. Download `Laishilu-v0.2.0-win64.zip` from Releases and extract it; put the exe in a fixed folder (e.g. `D:\Laishilu\`) and run it. If you move the exe later, re-save the autostart setting in Settings. / 下载 Release 里的压缩包并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行；之后移动 exe 需在设置里重新保存一次开机自启。
 2. Double-click `来时路.exe` — no installer, no console window; the **in-app dashboard** opens with your recorded data. / 双击 `来时路.exe`，无安装向导、无控制台窗口，直接打开软件内主界面。
 3. On first launch a prompt explains "start automatically with Windows" and asks Yes / No, with **"否" (No) highlighted by default**. Only choosing Yes writes the current-user Run key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, no admin required). / 首次启动会弹窗询问是否开机自启，默认高亮「否」；选「是」才写入当前用户启动项，无需管理员权限。
 4. Change it anytime in the Settings page (bottom "设置" button) or tray right-click → "设置…".
@@ -207,7 +207,7 @@ Every 30 days (`catalog_sync_interval_days`) on startup; network errors or timeo
 | FR-05 | Lock screen / sleep not recorded | FR-12 | Static checks of hard constraints |
 | FR-06 | Game foreground/background & platform detection | FR-13 | Catalog auto-sync and backfill |
 | FR-07 | Daily backup and rotation | FR-14 | First-run autostart prompt (default No) + settings toggle & hint |
-| FR-15 | Dashboard data, ranges, buttons, auto refresh, resizable layout, GDI+ vector anti-aliasing, bundled font, self excluded, games ranking | FR-16 | Settings page: data location, archive location, reset data with archive path, font size (S/M/L, default M) |
+| FR-15 | Dashboard data, ranges, buttons, auto refresh, resizable layout, GDI+ vector anti-aliasing, bundled font, self excluded, games ranking, app icons | FR-16 | Settings page: data location, archive location, reset data with archive path, font size (S/M/L, default M) |
 
 ## Project structure / 目录结构
 
@@ -247,10 +247,10 @@ demo/                       sample annual report generated from demo data
 
 ```bat
 python -m pip install pyinstaller pillow
-python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.1.0-win64.zip
+python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.2.0-win64.zip
 ```
 
-`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.1.0), and writes `release/SHA256SUMS.txt`.
+`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.2.0), and writes `release/SHA256SUMS.txt`.
 
 ## License / 许可
 

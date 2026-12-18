@@ -1,14 +1,14 @@
 # 来时路（Laishilu）交接文档
 
-> 更新：2026-12-18 02:40 · 版本 v0.1.0（存档基线）· 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`（D 盘源码副本 `D:\Laishilu\src`）
+> 更新：2026-12-18 21:40 · 版本 v0.2.0（当前；v0.1.0 已冻结存档）· 工作区 `%USERPROFILE%\WorkBuddy\2026-12-17-22-05-32`（D 盘源码副本 `D:\Laishilu\src`）
 > 面向：接手维护/继续开发的人（或下一次 AI 会话）。先读这一份，再按需看 `README.md`（用户向说明）与 `CHANGELOG.md`（变更记录）。
-> 阅读提示：§1–§11 为项目整体框架（已按 2026-12-18 02:40 现状刷新）；§12 起是按时间追加的各轮改动记录；发版流程与版本号规则见 §21，当前版本存档见 §22。
+> 阅读提示：§1–§11 为项目整体框架（已按 2026-12-18 21:40 现状刷新）；§12 起是按时间追加的各轮改动记录；发版流程与版本号规则见 §21，v0.1.0 存档见 §22，v0.2.0 改动见 §23。
 
 ---
 
 ## 1. 一句话现状
 
-「来时路」v0.1.0 已完成并打包部署到本机：Windows 10/11 本机电脑使用习惯记录 + 年度总结，**Python 3.11+ 纯标准库（ctypes 调 Win32/GDI/GDI+）**，SQLite 单文件，托盘常驻 + 软件内主界面（含设置页）+ 单文件静态 HTML 年度报告。
+「来时路」v0.2.0 已完成并打包部署到本机（v0.1.0 为冻结存档）：Windows 10/11 本机电脑使用习惯记录 + 年度总结，**Python 3.11+ 纯标准库（ctypes 调 Win32/GDI/GDI+）**，SQLite 单文件，托盘常驻 + 软件内主界面（含设置页）+ 单文件静态 HTML 年度报告。
 
 | 项目 | 状态 |
 |---|---|
@@ -34,7 +34,7 @@
 ├─ assets/                     图标 + 界面截图（dashboard.png / settings.png / prompt.png、ICON_SPEC.md；*.miora 为预览缓存）
 ├─ demo/年度总结_2026_演示.html  演示数据生成的年度报告样例
 ├─ dist/来时路.exe              打包产物（git 忽略）
-├─ release/Laishilu-v0.1.0-win64.zip + SHA256SUMS.txt（git 忽略）
+├─ release/Laishilu-v<版本>-win64.zip + SHA256SUMS.txt（git 忽略；当前 v0.2.0）
 ├─ scripts/make_icon.py        生成图标（Pillow，仅维护时用）
 ├─ scripts/make_fonts.py       生成内置思源黑体子集（fontTools，仅维护字体时用）
 ├─ scripts/make_shortcut.py    用 Shell COM 生成 Windows 快捷方式（ctypes，无第三方依赖）
@@ -48,7 +48,7 @@ D 盘部署与存档：`D:\Laishilu\`
 ├─ 来时路.exe                正在运行的程序（与 release 包内 exe 一致）
 ├─ data\                     运行数据（usage.db + WAL、config.json、backups/、archive/、reports/、logs/）
 ├─ src\                      源码副本（已配 origin=https://github.com/TYUUD/Laishilu.git，可作为下一个工作区）
-└─ archives\v0.1.0\          v0.1.0 版本存档：Laishilu-v0.1.0-win64.zip、Laishilu-v0.1.0-src.zip、HANDOVER-v0.1.0.md、SHA256SUMS.txt、ARCHIVE.txt
+└─ archives\                各版本存档（只读）：v0.1.0\、v0.2.0\ 各含发布 zip、源码快照、HANDOVER 副本、SHA256SUMS.txt、ARCHIVE.txt
 ```
 
 ---
@@ -74,19 +74,20 @@ D 盘部署与存档：`D:\Laishilu\`
 
 | 文件 | 职责 / 要点 |
 |---|---|
-| `laishilu/__init__.py` | `__version__ = "0.1.0"`、`__app_name__ = "来时路"`（发版改这里） |
+| `laishilu/__init__.py` | `__version__ = "0.2.0"`、`__app_name__ = "来时路"`（发版改这里） |
 | `laishilu/config.py` | `DEFAULT_CONFIG`、数据目录解析（`--data-dir` / `LAISHILU_DATA_DIR` / 默认 `%LOCALAPPDATA%\Laishilu`）、`Config.archive_dir` 可自定义；`__init__` **先读 config 再 ensure_dirs** |
-| `laishilu/schema.sql` / `db.py` | 表：`usage_events`、`game_runs`、`catalog_entries`、`sync_log`、`meta`；WAL + `synchronous=NORMAL`；`db.connect(check_same_thread=False)` |
+| `laishilu/schema.sql` / `db.py` | 表：`usage_events`、`game_runs`、`catalog_entries`、`sync_log`、`meta`、`app_paths`（进程名 → exe 路径，取图标用）；WAL + `synchronous=NORMAL`；`db.connect(check_same_thread=False)` |
 | `laishilu/win32.py` | ctypes：前台窗口、`GetLastInputInfo` 空闲、锁屏（`OpenInputDesktop`）、进程列表、exe 版本信息、单实例互斥体 |
 | `laishilu/timesync.py` | NTP → HTTPS `Date` 头 → 本机时钟回退；只校准本工具时间基准，**不改系统时间**；写 `sync_log` |
 | `laishilu/catalog.py` | 识别库：内置名单 + `games.json` + Steam/Epic/WeGame 本地清单 + exe 版本信息 + 安装路径判断平台；30 天在线同步（下载目录 / 可选上传去重未知进程名，仅进程名）并回填历史 |
-| `laishilu/collector.py` | 前台会话状态机 + 空闲/锁屏/睡眠 + 后台游戏进程扫描（`game_runs`）；**自身进程 `fg.pid == os.getpid()` 以固定身份「来时路」记录**（只供左下角自身时长，统计里用 `report.NOT_SELF_SQL` 排除）；会话 key 不含窗口标题 |
+| `laishilu/collector.py` | 前台会话状态机 + 空闲/锁屏/睡眠 + 后台游戏进程扫描（`game_runs`）；**自身进程 `fg.pid == os.getpid()` 以固定身份「来时路」记录**（只供左下角自身时长，统计里用 `report.NOT_SELF_SQL` 排除）；会话 key 不含窗口标题；前台进程路径变化时写入 `app_paths`（内存去重，只写一次） |
 | `laishilu/storage.py` | 写入与刷新、每日 gzip 备份 + 轮转、跨年只读归档 `archive/usage_YYYY.db`、`next_reset_archive()` / `archive_and_reset()`（重置归档 + 清空 + 保留设置类 meta）、`Storage.read(fn)` 锁内只读查询 |
 | `laishilu/scheduler.py` | 每日备份、跨年归档、12/31 00:00 预览版、次年 1/1 00:05 完整版、错过时点补生成、**绝不覆盖** |
 | `laishilu/report.py` | SQL 聚合 + 单文件 HTML（内嵌 CSS/SVG、无脚本无外链）；`SELF_MATCH_SQL` / `NOT_SELF_SQL` 排除自身；`self_usage(conn,start,end)` 返回自身时长；重复生成另存 `_重生成_时间戳` |
 | `laishilu/tray.py` | 托盘图标与菜单（打开主界面 / 暂停恢复 / 打开年度报告 / 打开数据目录 / 设置… / 退出）；`activate_existing()` 二次启动唤起已有主界面 |
-| `laishilu/dashboard_ui.py` | **核心 UI**（约 1500 行）：主界面 + 设置页同一窗口（`view=dashboard|settings`），GDI+ 矢量绘制 + GDI ClearType 文本，DPI 感知，自适应布局；类名 `LaishiluDashboardWnd` |
-| `laishilu/gdiplus.py` | GDI+ 平面 API 最小封装：`fill_round_rect`、`fill_round_rect_grad`（`GdipCreateLineBrush` 线性渐变）、`fill_ellipse`、`stroke_polyline`；每个图元 `CreateFromHDC → Flush → DeleteGraphics`；非 Windows 有同名占位函数 |
+| `laishilu/dashboard_ui.py` | **核心 UI**（约 1600 行）：主界面 + 设置页同一窗口（`view=dashboard|settings`），GDI+ 矢量绘制 + GDI ClearType 文本，DPI 感知，自适应布局；排行榜 / 最近记录行首软件图标（`_rank_icon` / `_icon_bitmap` / `_draw_icon`，缓存 GDI+ 位图并在 `_cleanup` 释放）；类名 `LaishiluDashboardWnd` |
+| `laishilu/icons.py` | 软件图标与路径解析（纯 ctypes）：`resolve_exe()` 按 运行中进程 → 注册表 App Paths（**只读**枚举 HKLM/HKCU，FR-12 允许的唯一 HKLM 读点）→ 开始菜单 / 桌面 `.lnk`（Shell COM `IShellLinkW` 只读）；`load_bitmap()` 用 `PrivateExtractIconsW` 取 48×48 HICON（失败退回 `SHGetFileInfoW`）→ `GdipCreateBitmapFromHICON`；`dispose_bitmap()` / `clear_caches()` |
+| `laishilu/gdiplus.py` | GDI+ 平面 API 最小封装：`fill_round_rect`、`fill_round_rect_grad`（`GdipCreateLineBrush` 线性渐变）、`fill_ellipse`、`stroke_polyline`、`bitmap_from_hicon` / `dispose_image` / `draw_bitmap_round`（位图圆角裁剪 + 高质量插值 + 可选描边）；每个图元 `CreateFromHDC → Flush → DeleteGraphics`；非 Windows 有同名占位函数 |
 | `laishilu/fonts.py` | `ensure_fonts()`：`AddFontResourceExW(..., FR_PRIVATE=0x10)` 私有加载 `laishilu/fonts/LaishiluSans-{Regular,Medium,Bold}.otf`，返回 `"Laishilu Sans"`，失败回退 `"Microsoft YaHei UI"` |
 | `laishilu/fonts/` | 内置字体（Regular/Medium/Bold，共 7.8MB）+ `OFL.txt` + `README.txt`（来源、子集范围、重新生成方法） |
 | `laishilu/settings_ui.py` | 仅保留首次自启询问弹窗与原生对话框封装：`prompt_autostart` / `maybe_prompt_autostart` / `_msg_yes_no`（默认否）/ `_msg_info` / `_choose_folder`；`HINT_ON` / `HINT_OFF` |
@@ -117,8 +118,8 @@ D 盘部署与存档：`D:\Laishilu\`
 - **渲染**：已**放弃** 2x 超采样位图 + `StretchBlt`/`HALFTONE` 缩回（效果糊、锯齿），改为 1x 物理像素直接绘制：圆角卡片、徽标、圆点、进度条、勾选标记走 `gdiplus.py` 矢量路径（抗锯齿 + HighQuality PixelOffset）；文本走 GDI `CreateFontW` + `CLEARTYPE_QUALITY`。验收 FR-15 静态断言源码**不含** `HALFTONE`/`StretchBlt`，**必须含** `gdiplus`/`CLEARTYPE_QUALITY`/`ensure_fonts`。
 - **字体**：`Laishilu Sans` 由用户提供的 `SourceHanSansSC-Regular-2.otf`（Regular）与系统 `C:\Windows\Fonts\NotoSansSC-VF.ttf` 经 fontTools `instantiateVariableFont`（wght 500/700）生成，统一改名后子集化（GB2312 6763 字 + ASCII + 拉丁 + 标点符号，约 8000 字，7.8MB），OFL 1.1。私有加载不装系统；生僻字由 Windows 自动回退。`build.py` 通过 `--add-data laishilu/fonts;laishilu/fonts` 打进 exe（exe 因此从 9.8MB 增至 15.0MB）。
 - **布局**：逻辑坐标（96dpi DIP）→ 物理像素乘 `_k = dpi_scale`；**字体另乘字号档位系数 `_fs`**（`FONT_SIZE_SCALE = {small: 1.12, medium: 1.24, large: 1.36}`，默认 `medium`，存 `config.json` 的 `ui_font_size`；`_font()` 里 `dev = round(px * _fs * _k)`，`_tw()` 随之自适应）；`compute_layout(w,h)`：内容区限宽 1440 居中；顶部区域 `HEADER_H=54`、底部 `FOOTER_H=52`，KPI（`KPI_H=92`）与卡片区（限高 `MAX_GRID_H=640`）作为一块在 `HEADER_H` 与 `h-FOOTER_H` 之间垂直居中（`CONTENT_PAD_TOP=12`、`CONTENT_PAD_BOTTOM=10`）；`content_w >= 980` 宽屏两行（上 apps|games，下 categories|hourly|recent），窄屏三行（recent 通栏）；最小 860×700，默认 1120×760；`WS_OVERLAPPEDWINDOW` 可拖拽/最大化。
-- **视觉主题（2026-12-18 最终版：浅灰底 + 白色卡片）**：背景 `_backdrop()` = 浅灰纯色 `C_BG/#F5F6F8`（**不使用渐变背景 / 柔光 / 玻璃 / 大白色面板**）；卡片 `_card()` = 白底 + 细边框 `C_BORDER` + 1px 轻投影（radius 14）；顶部在浅灰底上：深色品牌 `C_TEXT`、灰色副标题、状态胶囊（运行中绿底绿字 / 暂停琥珀底棕字）、浅灰分段控件（选中白底 + 细边框 + 深色加粗）；KPI 数值颜色按项区分（活跃时长 `C_ACCENT` 蓝、空闲未计入 `C_SUB`）；排行榜 `_rank_badge()` 第 1 名琥珀橙渐变、2/3 名蓝渐变、其余淡蓝；进度条 / 柱状图 `_grad()` 线性渐变（第 1 名与当前小时橙色）；底部自身胶囊与按钮为白底细边框药丸（hover 蓝底蓝字）；设置页同样浅灰底 + 白色卡片 `_setting_card()`（直接复用 `_card`）+ 白色药丸按钮，勾选框选中为纯 `C_ACCENT`；`gdiplus.py` 保留 `fill_round_rect_grad`（`GdipCreateLineBrush`），已删除 `fill_radial_glow` 与路径渐变绑定。
-- **主界面**：顶部品牌 + 状态胶囊 + 今日/本周/本月/今年；4 KPI（活跃时长/使用过的软件/游戏时长/空闲未计入）；软件使用排行 Top6（不含游戏，行高 30）；**独立游戏排行榜** Top6（前台时长 + 平台标签）；分类占比（行高 24）；最近记录 6 条（行高 28，进行中标注）；0–23 时柱状图；左下角自身时长胶囊；底部「数据目录 / 设置」（年度报告只在托盘右键菜单）；5s 自动刷新（`_paint_sig()` 含 `_font_size`，签名不变则不重绘，设置页不参与定时刷新）。
+- **视觉主题（2026-12-18 最终版：浅灰底 + 白色卡片）**：背景 `_backdrop()` = 浅灰纯色 `C_BG/#F5F6F8`（**不使用渐变背景 / 柔光 / 玻璃 / 大白色面板**）；卡片 `_card()` = 白底 + 细边框 `C_BORDER` + 1px 轻投影（radius 14）；顶部在浅灰底上：深色品牌 `C_TEXT`、灰色副标题、状态胶囊（运行中绿底绿字 / 暂停琥珀底棕字）、浅灰分段控件（选中白底 + 细边框 + 深色加粗）；KPI 数值颜色按项区分（活跃时长 `C_ACCENT` 蓝、空闲未计入 `C_SUB`）；排行榜行首 `_rank_icon()` 优先画软件真实图标（24px 圆角 + `C_BORDER` 细描边），无图标时 `_monogram_badge()` 回退名称首字徽标（第 1 名琥珀橙渐变、2/3 名蓝渐变、其余淡蓝）；进度条 / 柱状图 `_grad()` 线性渐变（第 1 名与当前小时橙色）；底部自身胶囊与按钮为白底细边框药丸（hover 蓝底蓝字）；设置页同样浅灰底 + 白色卡片 `_setting_card()`（直接复用 `_card`）+ 白色药丸按钮，勾选框选中为纯 `C_ACCENT`；`gdiplus.py` 保留 `fill_round_rect_grad`（`GdipCreateLineBrush`），已删除 `fill_radial_glow` 与路径渐变绑定。
+- **主界面**：顶部品牌 + 状态胶囊 + 今日/本周/本月/今年；4 KPI（活跃时长/使用过的软件/游戏时长/空闲未计入）；软件使用排行 Top6（不含游戏，行高 30，行首 24px 图标）；**独立游戏排行榜** Top6（前台时长 + 平台标签，行首 24px 图标）；分类占比（行高 24）；最近记录 6 条（行高 28，行首 18px 图标，进行中标注）；0–23 时柱状图；左下角自身时长胶囊；底部「数据目录 / 设置」（年度报告只在托盘右键菜单）；5s 自动刷新（`_paint_sig()` 含 `_font_size`，签名不变则不重绘，设置页不参与定时刷新）。
 - **防闪烁**：`_on_paint` 先画到缓存的离屏位图（`_backbuffer()`：`CreateCompatibleDC` + `CreateCompatibleBitmap`，按客户区物理尺寸缓存），整帧完成后一次 `BitBlt` 上屏；`_cleanup` 先 `_free_backbuffer()` 再 `_clear_fonts()`；`WM_DPICHANGED` 按系统建议矩形 `MoveWindow`。`_paint_count` 供验收断言「数据未变不重绘」。
 - **设置页**（同窗口，`view=settings`，右上角「← 返回主页面」action `back`）：开机自启开关 + 动态提示；数据位置 + 打开文件夹；存档位置 + 打开/更改（`SHBrowseForFolderW`）；重置数据（确认框写明新存档完整路径 → 归档为只读 `usage_reset_<YYYYMMDD-HHMMSS>.db`，重名加 `_2`，清空当前库保留设置类 meta）；**字体大小**（小/中/大分段，action `font:<key>`，`_set_font_size()` 清字体缓存 + 存 `config.json` + 重绘，`settings_texts["font_size"]` 供测试）。设置页内容总高 `SETTINGS_CONTENT_H = 630` 逻辑像素，卡片块在顶部区域与底边之间垂直居中，最小客户区 860×700 可完整显示。
 - 自绘按钮命中区在 `win._hit_buttons`（action：`settings / back / autostart / open_data / open_archive / change_archive / reset / dir / font:<small|medium|large> / range:<today|week|month|year>`），tab 区在 `win._tab_rects`，测试用 `click_dashboard_action()` 在窗口线程内点击；`settings_texts` 暴露设置页当前文本供断言。
@@ -411,3 +412,23 @@ copy /Y dist\来时路.exe D:\Laishilu\来时路.exe
 | 已知未决项 | 字体子集是否换全、exe 图标是否重做、是否代码签名（见 §8；都属于后续版本 `v0.2.0+` 的候选） |
 
 **下一版本**：从 `v0.2.0` 开始（按 §21 流程：改 `__version__` → 写 CHANGELOG → 验收 → build → 部署 → commit/push → 新标签 → Release → 本地存档）。v0.1.0 的标签、Release 附件、存档目录只读保留，不再修改。
+
+---
+
+## 23. v0.2.0：排行榜 / 最近记录显示软件真实图标（2026-12-18）
+
+**需求**：用户反馈排行榜只有 1/2/3/4 序号，虽然显示名字但看不出软件是什么，希望显示软件图标。
+
+**实现**
+- 新增 `laishilu/icons.py`（纯 ctypes，无第三方依赖）：
+  - 图标提取：`PrivateExtractIconsW(exe, 0, 48, 48, ...)` 取 48×48 HICON（失败退回 `SHGetFileInfoW` `SHGFI_ICON|SHGFI_LARGEICON`）→ `GdipCreateBitmapFromHICON` 转保留 alpha 的 GDI+ 位图 → `DestroyIcon`。
+  - 路径解析 `resolve_exe(process_name)`：运行中进程快照（`win32.list_processes`，60s 缓存）→ 注册表 App Paths（HKLM/HKCU 及 WOW6432Node，**只读**枚举一次）→ 开始菜单 / 桌面 `.lnk`（Shell COM `IShellLinkW` + `IPersistFile`，只读，只扫一次）；只有磁盘上存在的 exe 才采用。
+- `gdiplus.py` 新增 `bitmap_from_hicon()` / `dispose_image()` / `draw_bitmap_round(dc, bmp, x, y, w, h, radius, border, border_w)`（`GdipSetInterpolationMode(7)` HighQualityBicubic + `GdipSetClipPath` 圆角裁剪 + `GdipDrawImageRectI` + 可选描边）；非 Windows 占位。
+- 数据：`schema.sql` 新增 `app_paths(process_name PRIMARY KEY, exe_path, updated_at)`（`CREATE TABLE IF NOT EXISTS`，旧库自动迁移）；`storage.set_app_path()` / `storage.app_paths()`；`collector.tick()` 看到前台进程时按 `(process_name -> exe_path)` 内存去重写入（路径变化才再写）；`report.build_report_data()` 的 `top_apps` 增加 `process_name`，`games` 增加 `process_name` / `exe_path`（来自 `game_runs.exe_path`）；`build_dashboard_data()` 的 `recent` 增加 `process_name`。
+- `dashboard_ui.py`：`_icon_bitmap(it)` 取图标（`exe_path` → `_app_paths[process_name]` → `icons.resolve_exe()`），缓存 `self._icons[key] = (bmp|None, ts)`（失败 120s 后重试）；`_draw_icon()` 缩放绘制；`_rank_icon()` 替换原 `_rank_badge()`：有图标画 24px 圆角图标，否则 `_monogram_badge()` 画名称首字徽标（前三名保留金/蓝渐变）；最近记录行首由分类圆点改为 18px 图标（无图标回退圆点）。`_cleanup()` 调 `_clear_icons()` 释放 GDI+ 位图；`refresh()` 同时加载 `app_paths` 与 `game_runs.exe_path`。
+- 合规：`icons.py` 只读枚举 HKLM App Paths（无需管理员、不写注册表）；FR-12 静态扫描改为：仅 `icons.py` 允许出现 `HKEY_LOCAL_MACHINE`，且该文件不得出现 `SetValue / CreateKey / KEY_SET_VALUE / KEY_WRITE / DeleteKey`。
+- 验收：FR-15 增加图标断言（源码入口 + 真实 `explorer.exe` 提取位图 + `app_paths` 读写）；16/16 PASS。
+
+**实测**：本机真实数据截图（`assets/dashboard.png` 已更新）中 WorkBuddy / Microsoft Edge / 文件资源管理器 / 截图工具 / QQ / 崩坏：星穹铁道 均显示真实图标；`HYP.exe`（米哈游启动器）等解析不到路径的显示首字「米」徽标。首次解析约 0.7s（含开始菜单扫描），之后走缓存。
+
+**版本与产物**：`__version__ = 0.2.0`；exe 15,756,067 字节 SHA256 `1bef26dc7c49c4d1f86e917404dc9dc8b29201b6beaa9f344c6b9bd65f3d0b6d`；`Laishilu-v0.2.0-win64.zip` 15,585,046 字节 SHA256 `dd40a77df7ff7932472a4ec3b85e01230be5fca53bf07f3805347fcc9861b298`。已部署到 `D://Laishilu//来时路.exe` 并启动验证（`D://Laishilu//data//usage.db` 已自动建 `app_paths` 表并写入记录）。

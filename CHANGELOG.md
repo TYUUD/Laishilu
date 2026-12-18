@@ -1,5 +1,29 @@
 # 更新记录
 
+## v0.2.0（2026-12-18）
+
+界面升级：排行榜与最近记录显示软件 / 游戏的**真实图标**。
+
+### 新增
+
+- **软件图标显示**：主界面「软件使用排行」「游戏排行榜」每行行首原来是一二三四序号徽标，现在改为显示该软件 / 游戏 exe 内嵌的真实图标（24px 圆角 + 细描边，GDI+ 高质量缩放）；「最近记录」每行也由分类圆点换成软件图标（取不到图标时保留彩色圆点）。找不到图标的条目退回「名称首字徽标」（前三名保留金 / 蓝渐变）。
+- **图标来源全部在本机**：`laishilu/icons.py` 用 `PrivateExtractIconsW`（48×48，失败退回 `SHGetFileInfoW`）取 HICON → `GdipCreateBitmapFromHICON` 转 GDI+ 位图（保留 alpha）；纯 ctypes，无新增第三方依赖，不联网、不上传。
+- **进程 → exe 路径解析**：采集器看到前台应用时顺手把「进程名 → exe 路径」记进新表 `app_paths`（只写本地库，去重后才写一次）；历史记录里的进程按「正在运行的进程 → 注册表 App Paths（只读）→ 开始菜单 / 桌面快捷方式（.lnk，Shell COM 只读）」顺序解析，游戏直接复用 `game_runs.exe_path`。
+- 数据库兼容迁移：`schema.sql` 新增 `CREATE TABLE IF NOT EXISTS app_paths`，旧库打开时自动建表，无需删库。
+- 报告聚合数据（`report.build_report_data`）的 `top_apps` / `games` 补充 `process_name`、`exe_path` 字段，供主界面取图标（年度报告 HTML 不变）。
+
+### 修复
+
+- 无。
+
+### 破坏性变更
+
+- 无。
+
+### 验收
+
+- `tests/acceptance.py` 16/16 PASS；FR-15 新增断言：图标渲染入口（`_rank_icon` / `draw_bitmap_round` / `GdipCreateBitmapFromHICON` / `PrivateExtractIconsW`）、真实 exe 能提取到位图、`app_paths` 读写。FR-12 合规扫描更新为：仅 `icons.py` 允许**只读**枚举 HKLM 的 App Paths，且不得出现任何注册表写入 API。
+
 ## v0.1.0（2026-12-18 发布 · 存档基线）
 
 首个公开版本（GitHub `TYUUD/Laishilu`，MIT，中英双语 README）。版本存档见 `HANDOVER.md` §22。

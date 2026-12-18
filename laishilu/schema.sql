@@ -68,3 +68,10 @@ CREATE TABLE IF NOT EXISTS catalog_entries (
     source       TEXT,
     updated_at   INTEGER
 );
+
+-- 进程 -> exe 路径（主界面取软件图标用；仅本地保存）
+CREATE TABLE IF NOT EXISTS app_paths (
+    process_name TEXT PRIMARY KEY,               -- 进程名，如 wechat.exe（与 usage_events.process_name 一致）
+    exe_path     TEXT NOT NULL,                  -- exe 完整路径
+    updated_at   INTEGER
+);

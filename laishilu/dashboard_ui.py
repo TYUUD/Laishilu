@@ -43,6 +43,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import gdiplus as _gp
+from . import icons as _icons
 from . import report as _report
 from . import settings_ui as _sui
 from .config import CATEGORIES
@@ -109,11 +110,12 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
     data = _report.build_report_data(conn, start_ts, end_ts)
     data["recent"] = [
         {"id": int(r["id"]), "app_name": r["app_name"], "category": r["category"] or "other",
-         "game_name": r["game_name"], "start_ts": int(r["start_ts"]),
-         "end_ts": r["end_ts"], "duration_sec": int(r["duration_sec"] or 0)}
+         "process_name": r["process_name"] or "", "game_name": r["game_name"],
+         "start_ts": int(r["start_ts"]), "end_ts": r["end_ts"],
+         "duration_sec": int(r["duration_sec"] or 0)}
         for r in conn.execute(
-            "SELECT id, app_name, category, game_name, start_ts, end_ts, duration_sec FROM usage_events "
-            f"WHERE start_ts >= ? AND start_ts < ? {_report.NOT_SELF_SQL} "
+            "SELECT id, app_name, category, process_name, game_name, start_ts, end_ts, duration_sec "
+            f"FROM usage_events WHERE start_ts >= ? AND start_ts < ? {_report.NOT_SELF_SQL} "
             "ORDER BY start_ts DESC, id DESC LIMIT ?",
             (int(start_ts), int(end_ts), int(recent_limit)))
     ]
@@ -473,6 +475,8 @@ if IS_WINDOWS:
             self.start_ts: int = 0
             self.end_ts: int = 0
             self._fonts: dict = {}
+            self._icons: dict = {}       # 软件图标缓存：key -> (GDI+ 位图 或 None, 解析时间)
+            self._app_paths: dict = {}   # 进程名(小写) -> exe 路径（来自 app_paths 表）
             self._font_k = 1.0
             self._font_size: str = self._load_font_size()
             self._fs: float = font_scale(self._font_size)   # 字体大小档位缩放
@@ -607,6 +611,16 @@ if IS_WINDOWS:
                 log.exception("dashboard refresh failed")
                 return
             self.now, self.start_ts, self.end_ts, self.data = now, start, end, data
+            try:
+                paths = self.storage.app_paths() if self.storage is not None else {}
+                if self.storage is not None:
+                    for r in self.storage.read(lambda conn: conn.execute(
+                            "SELECT process_name, MAX(exe_path) AS exe_path FROM game_runs "
+                            "WHERE exe_path IS NOT NULL AND exe_path != '' GROUP BY process_name").fetchall()):
+                        paths.setdefault(str(r["process_name"]).lower(), r["exe_path"])
+                self._app_paths = paths
+            except Exception:  # noqa: BLE001
+                self._app_paths = {}
 
         def _load_font_size(self) -> str:
             raw = ""
@@ -683,6 +697,12 @@ if IS_WINDOWS:
                     pass
             self._fonts.clear()
 
+        def _clear_icons(self) -> None:
+            for bmp, _ts in self._icons.values():
+                if bmp:
+                    _icons.dispose_bitmap(bmp)
+            self._icons.clear()
+
         def _free_backbuffer(self) -> None:
             if self._bb_dc:
                 try:
@@ -720,6 +740,7 @@ if IS_WINDOWS:
                 except Exception:  # noqa: BLE001
                     pass
                 self._timer = None
+            self._clear_icons()
             self._free_backbuffer()
             self._clear_fonts()
             self.hwnd = None
@@ -1154,8 +1175,44 @@ if IS_WINDOWS:
                 self._text(dc, x + 18, y + 29, w - 36, 38, value, 23, 700, vcolor, ellipsis=False)
                 self._text(dc, x + 18, y + 66, w - 36, 18, sub, 11, 400, C_FAINT)
 
-        # ------------------------------------------------------------ 排行榜通用行
-        def _rank_badge(self, dc, x, cy, idx: int, color=None) -> None:
+        # ------------------------------------------------------------ 软件图标
+        def _icon_bitmap(self, it: dict):
+            """取条目对应的软件图标（GDI+ 位图）；拿不到返回 None（调用方退回文字徽标）。"""
+            proc = str(it.get("process_name") or "").strip()
+            exe = str(it.get("exe_path") or "").strip()
+            key = (exe or proc).lower()
+            if not key:
+                return None
+            now = time.time()
+            hit = self._icons.get(key)
+            if hit is not None:
+                bmp, ts = hit
+                if bmp or (now - ts) < 120.0:
+                    return bmp
+            path = exe if (exe and os.path.isfile(exe)) else ""
+            if not path and proc:
+                known = self._app_paths.get(proc.lower(), "")
+                path = known if (known and os.path.isfile(known)) else ""
+                if not path:
+                    try:
+                        path = _icons.resolve_exe(proc)
+                    except Exception:  # noqa: BLE001
+                        path = ""
+            bmp = _icons.load_bitmap(path) if path else None
+            self._icons[key] = (bmp, now)
+            return bmp
+
+        def _draw_icon(self, dc, bmp, x: float, y: float, size: float, radius: float = 6.0) -> bool:
+            if not bmp or not _gp_ok():
+                return False
+            k = self._k
+            X, Y = int(round(x * k)), int(round(y * k))
+            S = max(1, int(round(size * k)))
+            return _gp.draw_bitmap_round(dc, bmp, X, Y, S, S, radius * k,
+                                         C_BORDER, max(1.0, round(k)))
+
+        def _monogram_badge(self, dc, x, cy, name: str, idx: int) -> None:
+            """没有图标时的回退：圆角徽标 + 名称首字（前三名保留金 / 蓝渐变）。"""
             top = idx < 3
             bx, by, bs = x, cy + 4, 22
             if idx == 0:
@@ -1167,7 +1224,21 @@ if IS_WINDOWS:
             else:
                 self._fill(dc, bx, by, bs, bs, 7, C_ACCENT_SOFT)
                 fg = C_ACCENT_DARK
-            self._text(dc, bx, by, bs, bs, str(idx + 1), 11, 700, fg, "center", ellipsis=False)
+            ch = str(idx + 1)
+            for c in str(name or "").strip():
+                if c.isalnum():
+                    ch = c.upper()
+                    break
+            self._text(dc, bx, by, bs, bs, ch, 11, 700, fg, "center", ellipsis=False)
+
+        def _rank_icon(self, dc, x, cy, it: dict, idx: int) -> None:
+            """排行榜行首：优先画软件真实图标（24px 圆角），取不到时退回首字徽标。"""
+            bmp = self._icon_bitmap(it)
+            if bmp and self._draw_icon(dc, bmp, x, cy + 3, 24, 6.0):
+                return
+            self._monogram_badge(dc, x, cy, str(it.get("name", "")), idx)
+
+        # ------------------------------------------------------------ 排行榜通用行
 
         def _row_geom(self, x: float, w: float, pill_w: float = 50):
             """排行榜行内各元素横向位置：徽标 / 名称 / 标签 / 进度条 / 时长。"""
@@ -1203,7 +1274,7 @@ if IS_WINDOWS:
             row_y = y + 44
             for i, it in enumerate(rows):
                 cy = row_y + i * 30
-                self._rank_badge(dc, x + 20, cy, i, accent)
+                self._rank_icon(dc, x + 20, cy, it, i)
                 self._text(dc, g["name_x"], cy, g["name_w"], 30, str(it.get("name", "")),
                            13, name_weight, C_TEXT)
                 val = value_key(it)
@@ -1229,6 +1300,7 @@ if IS_WINDOWS:
 
         def _draw_apps(self, dc) -> None:
             apps = [{"name": a["app_name"], "category": a["category"] or "other",
+                     "process_name": a.get("process_name") or "",
                      "value": int(a["active_sec"] or 0)} for a in (self.data.get("top_apps") or [])]
 
             def pill(a):
@@ -1248,6 +1320,8 @@ if IS_WINDOWS:
                 if val <= 0:
                     continue
                 games.append({"name": g.get("game_name") or "", "platform": g.get("platform") or "",
+                              "process_name": g.get("process_name") or "",
+                              "exe_path": g.get("exe_path") or "",
                               "value": val})
             games.sort(key=lambda g: (-g["value"], g["name"]))
 
@@ -1313,7 +1387,7 @@ if IS_WINDOWS:
                 self._empty(dc, x + 20, y + h / 2 - 12, w - 40, 24)
                 return
             t_w = 46 if self.range_key == "today" else 76
-            name_x = x + 20 + t_w + 24
+            name_x = x + 20 + t_w + 28
             dur_w = 86
             dur_x = x + w - 20 - dur_w
             name_w = max(40.0, dur_x - 8 - name_x)
@@ -1328,7 +1402,9 @@ if IS_WINDOWS:
                 tstr = dt.strftime("%H:%M") if self.range_key == "today" else dt.strftime("%m-%d %H:%M")
                 self._text(dc, x + 20, cy, t_w, 28, tstr, 11, 400, C_FAINT, ellipsis=False)
                 cat = ev["category"] or "other"
-                self._dot(dc, x + 20 + t_w + 8, cy + 10, 8, CAT_RGB.get(cat, C_SUB))
+                ibmp = self._icon_bitmap({"process_name": ev.get("process_name") or ""})
+                if not (ibmp and self._draw_icon(dc, ibmp, x + 20 + t_w + 5, cy + 5, 18, 4.5)):
+                    self._dot(dc, x + 20 + t_w + 8, cy + 10, 8, CAT_RGB.get(cat, C_SUB))
                 self._text(dc, name_x, cy, name_w, 28, ev["app_name"], 12, 500, C_TEXT)
                 if current_id is not None and ev.get("id") == current_id:
                     tag = "进行中"
