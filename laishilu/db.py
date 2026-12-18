@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
@@ -26,7 +26,7 @@ def init_db(db_path: str | Path) -> sqlite3.Connection:
     """建库建表（幂等），返回连接。"""
     conn = connect(db_path)
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-    if meta_get(conn, "schema_version") is None:
+    if meta_get(conn, "schema_version") != SCHEMA_VERSION:
         meta_set(conn, "schema_version", SCHEMA_VERSION)
     conn.commit()
     return conn

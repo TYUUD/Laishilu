@@ -38,6 +38,11 @@ class Storage:
         self.config = config
         self.conn = _db.init_db(self.db_path)
         self._lock = threading.RLock()
+        # 写版本号：事件 / 标记 / 游戏运行有写入时递增，主界面用它做廉价变化检测（没变就不查库、不重绘）
+        self.write_seq = 0
+
+    def _bump(self) -> None:
+        self.write_seq = int(self.write_seq) + 1
 
     def close(self) -> None:
         with self._lock:
@@ -71,6 +76,7 @@ class Storage:
                 (app_name, process_name, int(pid or 0), window_title, int(start_ts), int(start_ts),
                  category, game_name))
             self.conn.commit()
+            self._bump()
             return int(cur.lastrowid)
 
     def update_event_title(self, event_id: int, window_title: str) -> None:
@@ -98,12 +104,43 @@ class Storage:
             rows = self.conn.execute("SELECT process_name, exe_path FROM app_paths").fetchall()
         return {str(r["process_name"]).lower(): r["exe_path"] for r in rows if r["exe_path"]}
 
+    def known_app_names(self) -> set[str]:
+        """历史上进入过前台的软件名集合（后台区间只给用户实际用过的软件记，系统组件 / 驱动服务不记）。"""
+        with self._lock:
+            rows = self.conn.execute("SELECT DISTINCT app_name FROM usage_events").fetchall()
+        return {str(r["app_name"]) for r in rows if r["app_name"]}
+
     def update_event(self, event_id: int, end_ts: int, duration_sec: int, idle_sec: int = 0) -> None:
         with self._lock:
             self.conn.execute(
                 "UPDATE usage_events SET end_ts = ?, duration_sec = ?, idle_sec = ? WHERE id = ?",
                 (int(end_ts), max(0, int(duration_sec)), max(0, int(idle_sec)), int(event_id)))
             self.conn.commit()
+            self._bump()
+
+    # ------------------------------------------------------------ usage_marks（挂机 / 后台区间）
+    def create_mark(self, app_name: str, process_name: str, pid: int, start_ts: int,
+                    kind: str, category: str = "other", game_name: str | None = None) -> int:
+        """开始一段「开启但未在使用」的区间（kind: idle / background）。"""
+        kind = "idle" if kind == "idle" else "background"
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO usage_marks(app_name, process_name, pid, start_ts, end_ts, kind, category, game_name) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (app_name, process_name, int(pid or 0), int(start_ts), int(start_ts), kind,
+                 category or "other", game_name))
+            self.conn.commit()
+            self._bump()
+            return int(cur.lastrowid)
+
+    def update_mark(self, mark_id: int, end_ts: int) -> None:
+        """推进（收尾）一段标记区间的结束时间。"""
+        with self._lock:
+            self.conn.execute(
+                "UPDATE usage_marks SET end_ts = MAX(start_ts, ?) WHERE id = ?",
+                (int(end_ts), int(mark_id)))
+            self.conn.commit()
+            self._bump()
 
     # ------------------------------------------------------------ game_runs
     def create_game_run(self, process_name: str, pid: int, game_name: str, platform: str,
@@ -115,6 +152,7 @@ class Storage:
                 (process_name, int(pid or 0), game_name, platform or "", exe_path or "",
                  int(start_ts), int(start_ts)))
             self.conn.commit()
+            self._bump()
             return int(cur.lastrowid)
 
     def update_game_run(self, run_id: int, end_ts: int, running_sec: int, foreground_sec: int) -> None:
@@ -123,6 +161,7 @@ class Storage:
                 "UPDATE game_runs SET end_ts = ?, running_sec = ?, foreground_sec = ? WHERE id = ?",
                 (int(end_ts), max(0, int(running_sec)), max(0, int(foreground_sec)), int(run_id)))
             self.conn.commit()
+            self._bump()
 
     # ------------------------------------------------------------ sync_log
     def log_sync(self, ts: int, kind: str, source: str, ok: bool, offset_sec=None, detail: str = "") -> None:
@@ -265,6 +304,7 @@ class Storage:
             except OSError:
                 pass
             self.conn.execute("DELETE FROM usage_events")
+            self.conn.execute("DELETE FROM usage_marks")
             self.conn.execute("DELETE FROM game_runs")
             self.conn.execute("DELETE FROM sync_log")
             self.conn.execute(

@@ -82,7 +82,7 @@ if IS_WINDOWS:
     _gp.GdipCreateLineBrush.restype = ctypes.c_int
     _gp.GdipSetLineGammaCorrection.argtypes = [_P, wt.BOOL]
     _gp.GdipSetLineGammaCorrection.restype = ctypes.c_int
-    # 位图（软件图标）：HICON → GpBitmap，按圆角裁剪 + 高质量插值缩放绘制
+    # 位图（软件图标）：HICON → GpBitmap，按原始 alpha 直接绘制（不裁剪、不描边、不额外画矢量框）
     _gp.GdipCreateBitmapFromHICON.argtypes = [wt.HICON, ctypes.POINTER(_P)]
     _gp.GdipCreateBitmapFromHICON.restype = ctypes.c_int
     _gp.GdipDisposeImage.argtypes = [_P]
@@ -91,11 +91,6 @@ if IS_WINDOWS:
     _gp.GdipDrawImageRectI.restype = ctypes.c_int
     _gp.GdipSetInterpolationMode.argtypes = [_P, ctypes.c_int]
     _gp.GdipSetInterpolationMode.restype = ctypes.c_int
-    _gp.GdipSetClipPath.argtypes = [_P, _P, ctypes.c_int]
-    _gp.GdipSetClipPath.restype = ctypes.c_int
-    _gp.GdipResetClip.argtypes = [_P]
-    _gp.GdipResetClip.restype = ctypes.c_int
-
     _token: int | None = None
 
     def _ensure_started() -> bool:
@@ -301,35 +296,21 @@ if IS_WINDOWS:
         if bmp and _ensure_started():
             _gp.GdipDisposeImage(_P(bmp))
 
-    def draw_bitmap_round(dc, bmp, x: float, y: float, w: float, h: float, radius: float = 0.0,
-                          border=None, border_w: float = 1.0) -> bool:
-        """把 GDI+ 位图缩放到 (x, y, w, h)（物理像素）；radius>0 时按圆角裁剪并可选描边。"""
+    def draw_bitmap(dc, bmp, x: float, y: float, w: float, h: float) -> bool:
+        """把 GDI+ 位图（保留 alpha）缩放到 (x, y, w, h)（物理像素），直接按原图形状绘制：
+        不裁剪、不描边、不创建路径，比原来「圆角裁剪 + 描边」少一次路径构造和一次描边绘制。"""
         if not bmp or w <= 0 or h <= 0:
             return False
         gfx = _begin(dc)
         if gfx is None:
             return False
-        path = None
         try:
             _gp.GdipSetInterpolationMode(gfx, 7)  # HighQualityBicubic
-            if radius > 0.01:
-                path = _round_path(x, y, w, h, radius)
-                if path is not None:
-                    _gp.GdipSetClipPath(gfx, path, 0)  # CombineModeReplace
             rc = _gp.GdipDrawImageRectI(gfx, _P(bmp), int(round(x)), int(round(y)),
                                         int(round(w)), int(round(h)))
-            if path is not None:
-                _gp.GdipResetClip(gfx)
-            if border is not None and border_w > 0 and path is not None:
-                pen = _pen(border, border_w)
-                if pen is not None:
-                    _gp.GdipDrawPath(gfx, pen, path)
-                    _gp.GdipDeletePen(pen)
             _gp.GdipFlush(gfx, 1)
             return rc == 0
         finally:
-            if path is not None:
-                _gp.GdipDeletePath(path)
             _gp.GdipDeleteGraphics(gfx)
 
 else:  # 非 Windows 占位
@@ -343,7 +324,7 @@ else:  # 非 Windows 占位
     def dispose_image(bmp) -> None:  # type: ignore[no-redef]
         return None
 
-    def draw_bitmap_round(dc, bmp, x, y, w, h, radius=0.0, border=None, border_w=1.0) -> bool:  # type: ignore[no-redef]
+    def draw_bitmap(dc, bmp, x, y, w, h) -> bool:  # type: ignore[no-redef]
         return False
 
     def fill_round_rect(dc, x, y, w, h, r, color, outline=None, outline_w=1.0) -> bool:  # type: ignore[no-redef]

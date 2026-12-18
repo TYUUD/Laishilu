@@ -56,6 +56,8 @@ if IS_WINDOWS:
     user32.EnumChildWindows.restype = wt.BOOL
     user32.IsWindowVisible.argtypes = [wt.HWND]
     user32.IsWindowVisible.restype = wt.BOOL
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
+    user32.EnumWindows.restype = wt.BOOL
 
     kernel32.GetTickCount.argtypes = []
     kernel32.GetTickCount.restype = wt.DWORD
@@ -210,6 +212,27 @@ if IS_WINDOWS:
                 out.append((pid, name, path))
         return out
 
+    def visible_window_pids() -> set[int]:
+        """拥有可见顶层窗口（且带标题）的进程 PID 集合：有窗口的软件用户看得见、认得。"""
+        pids: set[int] = set()
+
+        def _cb(hwnd, _lparam):
+            try:
+                if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
+                    pid = wt.DWORD(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value:
+                        pids.add(int(pid.value))
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+
+        try:
+            user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        except Exception:  # noqa: BLE001
+            pass
+        return pids
+
     def _ver_query(buf, sub: str) -> tuple[int, int] | None:
         ptr = ctypes.c_void_p()
         ln = wt.UINT(0)
@@ -273,4 +296,4 @@ else:  # 非 Windows：仅保证模块可导入，调用会报错
     get_tick_count = get_idle_seconds = is_session_locked = _not_windows
     acquire_single_instance = _not_windows
     get_window_title = get_class_name = get_process_info = _not_windows
-    get_foreground_info = list_processes = get_file_version_strings = _not_windows
+    get_foreground_info = list_processes = get_file_version_strings = visible_window_pids = _not_windows

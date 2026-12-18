@@ -21,6 +21,26 @@ CREATE INDEX IF NOT EXISTS idx_usage_process ON usage_events(process_name);
 CREATE INDEX IF NOT EXISTS idx_usage_game    ON usage_events(game_name);
 CREATE INDEX IF NOT EXISTS idx_usage_app     ON usage_events(app_name);
 
+-- 开启标记：一行 = 软件「开着但没在用」的一段连续区间
+--   idle       = 挂机：软件在前台，但键鼠长时间无输入（空闲）或锁屏
+--   background = 后台：软件进程仍在运行，但当前不是前台在用的软件
+-- 这些区间记录「开启时长」，但不计入使用（活跃）时长；只有前台且未空闲的时间才算使用。
+CREATE TABLE IF NOT EXISTS usage_marks (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    app_name      TEXT    NOT NULL,
+    process_name  TEXT    NOT NULL,
+    pid           INTEGER,
+    start_ts      INTEGER NOT NULL,              -- 区间开始（epoch 秒）
+    end_ts        INTEGER,                       -- 区间结束（epoch 秒；进行中时会随 flush 推进）
+    kind          TEXT    NOT NULL DEFAULT 'background', -- idle / background
+    category      TEXT    NOT NULL DEFAULT 'other',
+    game_name     TEXT                           -- 游戏由 game_runs 单独记录，这里为 NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_marks_start   ON usage_marks(start_ts);
+CREATE INDEX IF NOT EXISTS idx_marks_process ON usage_marks(process_name);
+CREATE INDEX IF NOT EXISTS idx_marks_app     ON usage_marks(app_name);
+
 -- 后台游戏运行：一行 = 一次游戏进程从启动到退出的运行记录
 CREATE TABLE IF NOT EXISTS game_runs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,

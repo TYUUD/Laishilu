@@ -26,3 +26,8 @@ Thumbs.db
 
 # WorkBuddy 工作区数据
 .workbuddy/
+
+# 本地交接 / 验收材料（不上传 GitHub）
+HANDOVER.md
+acceptance_report.md
+push_to_github.bat

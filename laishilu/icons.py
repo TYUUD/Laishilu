@@ -2,8 +2,8 @@
 
 纯 ctypes（user32 / shell32 / ole32 / gdiplus），无第三方依赖；仅 Windows 可用，非 Windows 下全部安全返回空。
 
-图标来源：exe 内嵌图标资源（PrivateExtractIconsW 取 48×48，失败退回 SHGetFileInfoW 大图标），
-再经 GdipCreateBitmapFromHICON 转成保留 alpha 通道的 GDI+ 位图，绘制时按圆角裁剪 + 高质量插值缩放。
+图标来源：直接读取 exe 内嵌的图标资源（PrivateExtractIconsW 取 64×64，失败退回 SHGetFileInfoW 大图标），
+再经 GdipCreateBitmapFromHICON 转成保留 alpha 通道的 GDI+ 位图；绘制时按原图形状直接缩放（不裁剪、不加框）。
 路径解析顺序：调用方已知路径 → 正在运行的进程 → 注册表 App Paths → 开始菜单 / 桌面快捷方式（.lnk）。
 """
 from __future__ import annotations
@@ -304,11 +304,11 @@ def resolve_exe(process_name: str, known_path: str = "") -> str:
 
 # ================================================================ 图标加载
 def _extract_hicon(path: str):
-    """从 exe 提取 HICON（优先 48×48，失败退回系统大图标）；失败返回 None。"""
+    """从 exe 直接读取内嵌图标资源（优先 64×64，界面按 30px 显示时缩放更清晰）；失败退回系统大图标。"""
     try:
         hicon = wt.HICON()
         icon_id = wt.UINT()
-        n = user32.PrivateExtractIconsW(path, 0, 48, 48, ctypes.byref(hicon),
+        n = user32.PrivateExtractIconsW(path, 0, 64, 64, ctypes.byref(hicon),
                                         ctypes.byref(icon_id), 1, 0)
         if n and hicon.value:
             return hicon

@@ -8,7 +8,7 @@
 主界面内容（每 5 秒自动刷新，数据来自本机 usage.db）：
   - 顶部：品牌 + 状态（正在记录 / 已暂停）+ 时间范围切换（今日 / 本周 / 本月 / 今年）
   - 4 个指标卡：活跃时长 / 使用过的软件 / 游戏时长 / 空闲未计入
-  - 软件使用排行（不含游戏）与独立的游戏排行榜
+  - 软件使用排行（不含游戏）与独立的游戏排行榜（图标 + 名称 + 分类/平台标签 + 时长，无进度条）
   - 时间花在哪（分类占比堆叠条 + 图例）
   - 最近记录（所选区间内最新的会话）
   - 活跃时段分布（0–23 时柱状图）
@@ -22,9 +22,12 @@
 
 渲染：窗口可自由拖拽大小 / 最大化，布局按客户区逻辑尺寸自适应、按显示器 DPI 缩放。
 视觉：浅灰底（#F5F6F8）+ 白色圆角卡片（细边框 + 轻投影），深色粗标题、灰色辅助文字、
-蓝色主强调色（关键数字 / 进度条 / 柱状图）、琥珀橙高亮（第 1 名 / 峰值 / 当前小时）。
+蓝色主强调色（关键数字 / 柱状图）、琥珀橙高亮（第 1 名 / 峰值 / 当前小时）。
 顶部在浅灰底上放品牌 / 状态 / 时间段切换，底部在浅灰底上放自身时长胶囊与白色药丸按钮。
-所有圆角卡片、徽标、圆点、进度条、勾选标记都用 GDI+ 矢量抗锯齿路径直接绘制（任意尺寸重绘都清晰），
+排行榜与最近记录行首直接显示软件 / 游戏 exe 内嵌的真实图标（按原图形状缩放，不裁剪、不加框）；
+清单行（排行榜 / 最近记录）每一行是一张独立的白色小卡片（细描边 + 圆角 + 行间留白），
+卡片内两行文字：上方名称、下方分类 / 平台或时间，右侧时长，安静克制、没有悬停动效。
+所有圆角卡片、徽标、圆点、柱状图、勾选标记都用 GDI+ 矢量抗锯齿路径直接绘制（任意尺寸重绘都清晰），
 文本用 GDI ClearType + 内置思源黑体（Laishilu Sans，SIL OFL 1.1）渲染。
 「来时路」自身不计入任何统计 / 排行榜，只在左下角单独展示自身记录时长。
 
@@ -60,7 +63,17 @@ RANGE_TABS = [("today", "今日"), ("week", "本周"), ("month", "本月"), ("ye
 REFRESH_MS = 5000
 RECENT_LIMIT = 6
 TOP_APPS = 6
-TOP_GAMES = 6
+RANK_ICON = 28          # 排行榜行首软件图标边长（逻辑像素）
+RANK_ROW_H = 44         # 排行榜单行小卡片高度（两行文字：名称 + 分类标签）
+RANK_ROW_GAP = 5        # 排行榜行卡片之间的间距
+RANK_ROWS_TOP = 38      # 排行榜第一行相对卡片顶部的偏移
+RANK_ROW_INSET = 12     # 行卡片相对卡片左右边缘的内缩
+RANK_ROW_PAD_X = 12     # 行卡片内左右留白
+RECENT_ICON = 24        # 最近记录行首图标边长
+RECENT_ROW_H = 44       # 最近记录单行小卡片高度（两行文字：名称 + 时间）
+RECENT_ROW_GAP = 5      # 最近记录行卡片之间的间距
+RECENT_ROWS_TOP = 38    # 最近记录第一行相对卡片顶部的偏移
+RECENT_ROW_INSET = 12   # 最近记录行卡片相对卡片左右边缘的内缩
 
 
 def range_bounds(key: str, now: int) -> tuple[int, int]:
@@ -96,7 +109,7 @@ def fmt_short(sec) -> str:
 
 def _empty_data() -> dict:
     return {
-        "kpis": {"active_sec": 0, "idle_sec": 0, "sessions": 0, "app_count": 0, "game_count": 0,
+        "kpis": {"active_sec": 0, "idle_sec": 0, "background_sec": 0, "sessions": 0, "app_count": 0, "game_count": 0,
                  "game_sec": 0, "active_days": 0, "calendar_days": 1, "avg_active_sec": 0.0,
                  "peak_day": None, "peak_day_sec": 0},
         "top_apps": [], "categories": [], "monthly": [0] * 12, "hourly": [0] * 24,
@@ -106,12 +119,15 @@ def _empty_data() -> dict:
 
 
 def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = RECENT_LIMIT) -> dict:
-    """复用年度报告的聚合结果（已排除「来时路」自身），并补上「最近记录」列表。"""
+    """复用年度报告的聚合结果（已排除「来时路」自身），并补上「最近记录」列表。
+
+    最近记录 = 使用会话（kind=active）+ 挂机 / 后台标记区间（kind=idle / background），
+    按开始时间倒序合并；标记区间只算开启时长，不算使用时长。"""
     data = _report.build_report_data(conn, start_ts, end_ts)
-    data["recent"] = [
-        {"id": int(r["id"]), "app_name": r["app_name"], "category": r["category"] or "other",
-         "process_name": r["process_name"] or "", "game_name": r["game_name"],
-         "start_ts": int(r["start_ts"]), "end_ts": r["end_ts"],
+    events = [
+        {"kind": "active", "id": int(r["id"]), "app_name": r["app_name"],
+         "category": r["category"] or "other", "process_name": r["process_name"] or "",
+         "game_name": r["game_name"], "start_ts": int(r["start_ts"]), "end_ts": r["end_ts"],
          "duration_sec": int(r["duration_sec"] or 0)}
         for r in conn.execute(
             "SELECT id, app_name, category, process_name, game_name, start_ts, end_ts, duration_sec "
@@ -119,6 +135,34 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
             "ORDER BY start_ts DESC, id DESC LIMIT ?",
             (int(start_ts), int(end_ts), int(recent_limit)))
     ]
+    marks = []
+    for r in conn.execute(
+            "SELECT id, app_name, category, process_name, start_ts, end_ts, kind FROM usage_marks "
+            f"WHERE start_ts < ? AND COALESCE(end_ts, start_ts) > ? AND NOT {_report.SELF_MATCH_SQL} "
+            "ORDER BY start_ts DESC, id DESC LIMIT ?",
+            (int(end_ts), int(start_ts), int(recent_limit))):
+        st = int(r["start_ts"])
+        et = int(r["end_ts"] if r["end_ts"] is not None else r["start_ts"])
+        et = min(max(et, st), int(end_ts))
+        if et <= st:
+            continue
+        marks.append({
+            "kind": "idle" if r["kind"] == "idle" else "background", "id": int(r["id"]),
+            "app_name": r["app_name"], "category": r["category"] or "other",
+            "process_name": r["process_name"] or "", "game_name": None,
+            "start_ts": st, "end_ts": et, "duration_sec": et - st})
+    recent: list[dict] = []
+    ei = mi = 0
+    while len(recent) < int(recent_limit) and (ei < len(events) or mi < len(marks)):
+        e = events[ei] if ei < len(events) else None
+        m = marks[mi] if mi < len(marks) else None
+        if e is not None and (m is None or e["start_ts"] >= m["start_ts"]):
+            recent.append(e)
+            ei += 1
+        else:
+            recent.append(m)
+            mi += 1
+    data["recent"] = recent
     return data
 
 
@@ -158,28 +202,27 @@ C_DANGER_SOFT = (254, 242, 242)
 C_DANGER_HOVER = (254, 226, 226)
 C_DANGER_BORDER = (252, 202, 202)
 C_HOVER_ROW = (246, 248, 252)
+# ---- 清单行（排行榜 / 最近记录）：每一行是一张独立的白色小卡片（细描边 + 圆角 + 行间留白），
+#      卡片内上方名称、下方分类/平台或时间，右侧时长；没有悬停动效 ----
+C_ROW_BG = (255, 255, 255)           # 行卡片底色
+C_ROW_BORDER = (229, 233, 240)       # 行卡片细描边
 C_SEG_BG = (234, 237, 243)
 C_SEG_BORDER = (214, 219, 228)
-C_PILL_BG = (241, 244, 249)
-C_PILL_FG = (71, 85, 105)
 CAT_RGB = {k: _rgb(v) for k, v in _report.CAT_COLORS.items()}
-C_GAME = CAT_RGB["game"]
 
 # 逻辑尺寸（96 dpi 下的像素；实际按窗口 DPI 缩放）
-DEFAULT_W, DEFAULT_H = 1120, 760
+DEFAULT_W, DEFAULT_H = 1120, 900
 MIN_W, MIN_H = 860, 700
 MARGIN = 24
-GAP = 16
-HEADER_H = 54          # 顶部区域（品牌 / 状态 / 时间段）高度
-CONTENT_PAD_TOP = 12   # 内容区上内边距（KPI 顶部）
-CONTENT_PAD_BOTTOM = 10  # 内容区下内边距（卡片区底部）
-CONTENT_PAD_X = 14     # 内容区左右外扩（卡片区相对内容列的外扩量）
-KPI_Y = HEADER_H + CONTENT_PAD_TOP
-KPI_H = 92
-FOOTER_H = 52          # 底部区域（自身胶囊 + 按钮）
+GAP = 14
+HEADER_H = 50          # 顶部区域（品牌 / 状态 / 时间段）高度
+CONTENT_PAD_TOP = 10   # 内容区上内边距（KPI 顶部）
+CONTENT_PAD_BOTTOM = 8  # 内容区下内边距（卡片区底部）
+KPI_H = 86
+FOOTER_H = 48          # 底部区域（自身胶囊 + 按钮）
 WIDE_MIN_CONTENT = 980  # 内容区宽度 >= 此值用宽屏布局（两行），否则用紧凑布局（三行）
 MAX_CONTENT_W = 1440   # 超大窗口（最大化）时内容区最大宽度，居中显示
-MAX_GRID_H = 640       # 卡片区最大高度，多余高度上下留白居中
+MAX_GRID_H = 720       # 卡片区最大高度，多余高度上下留白居中
 SETTINGS_MAX_W = 880   # 设置页内容区最大宽度
 SETTINGS_CONTENT_H = 630.0  # 设置页卡片内容总高（含底部说明）
 TAB_W, TAB_H, TAB_CONT_W, TAB_CONT_H = 64, 34, 4 * 64 + 8, 34
@@ -195,9 +238,12 @@ def font_scale(key: str) -> float:
     """字体大小档位对应的整体缩放系数（未知值回退默认「中」）。"""
     return FONT_SIZE_SCALE.get(key, FONT_SIZE_SCALE[DEFAULT_FONT_SIZE])
 
+
 WINDOW_TITLE = "来时路 · 使用记录"
 CLASS_NAME = "LaishiluDashboardWnd"
 TIMER_REFRESH = 1
+# 主界面按面板做增量重绘：数据变化时只重画受影响的面板并只把那一块 BitBlt 上屏
+PANEL_ORDER = ("header", "kpis", "apps", "games", "categories", "hourly", "recent", "footer")
 
 
 def compute_layout(w: float, h: float) -> dict:
@@ -223,7 +269,7 @@ def compute_layout(w: float, h: float) -> dict:
                  "block_top": block_top, "kpi_top": kpi_top}
     if wide:
         cw = (content_w - GAP) / 2.0
-        r2 = round((grid_h - GAP) * 0.53)
+        r2 = round((grid_h - GAP) * 0.5)    # 上下两行等高：清单行卡片需要足够高度
         r3 = grid_h - GAP - r2
         out["apps"] = (x0, grid_top, cw, r2)
         out["games"] = (x0 + cw + GAP, grid_top, cw, r2)
@@ -306,6 +352,12 @@ if IS_WINDOWS:
     user32.IsWindow.restype = wt.BOOL
     user32.IsIconic.argtypes = [wt.HWND]
     user32.IsIconic.restype = wt.BOOL
+    user32.IsWindowVisible.argtypes = [wt.HWND]
+    user32.IsWindowVisible.restype = wt.BOOL
+    user32.GetDC.argtypes = [wt.HWND]
+    user32.GetDC.restype = wt.HDC
+    user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
     user32.InvalidateRect.argtypes = [wt.HWND, ctypes.c_void_p, wt.BOOL]
     user32.InvalidateRect.restype = wt.BOOL
     user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
@@ -377,6 +429,8 @@ if IS_WINDOWS:
     WM_PAINT = 0x000F
     WM_ERASEBKGND = 0x0014
     WM_SIZE = 0x0005
+    WM_ACTIVATE = 0x0006
+    WA_INACTIVE = 0
     WM_GETMINMAXINFO = 0x0024
     WM_DPICHANGED = 0x02E0
     WM_TIMER = 0x0113
@@ -487,12 +541,24 @@ if IS_WINDOWS:
             self._tab_rects: list = []
             self._hover_action: str | None = None
             self._timer = None
-            # 离屏双缓冲（整帧画完再一次 BitBlt 上屏，避免定时刷新时看到重绘过程）
+            # 离屏双缓冲（保留上一整帧）：整帧只在首次 / 尺寸 / DPI / 字体变化时重画；
+            # 数据变化时只重画变化的面板并把对应区域 BitBlt 上屏，其余区域复用缓存
             self._bb_dc = None
             self._bb_bmp = None
             self._bb_old = None
             self._bb_size = (0, 0)
             self._paint_count = 0
+            self._is_foreground = True   # 只有在前台才自动刷新；在后台只记录不刷新
+            self._frame_valid = False    # 离屏缓存里是否有一整帧有效内容
+            self._frame_size = (0, 0)
+            self._frame_k = 1.0
+            self._frame_view = None
+            self._frame_font = None
+            self._frame_lw = 0.0
+            self._frame_lh = 0.0
+            self._panel_sigs: dict = {}  # 上一次绘制时各面板的内容签名
+            self._quick_sig = None       # 上次刷新时的数据版本 / 范围 / 暂停状态（不变就不查库）
+            self._panel_redraws = 0      # 局部重绘次数（诊断 / 验收用）
             # 设置页状态
             self._autostart_checked = False
             self._data_dir: Path = Path(".")
@@ -508,10 +574,10 @@ if IS_WINDOWS:
             if view:
                 self.set_view(view)
             if self.hwnd and user32.IsWindow(self.hwnd):
-                self.refresh()
                 self._bring_to_front()
-                self._invalidate()
+                self._manual_refresh()
                 return
+            self._is_foreground = True
             hinst = kernel32.GetModuleHandleW(None)
             _ensure_class(hinst)
             style = WS_OVERLAPPEDWINDOW  # 可拖拽边框 + 可最大化
@@ -558,6 +624,8 @@ if IS_WINDOWS:
             user32.SetForegroundWindow(self.hwnd)
 
         def _invalidate(self) -> None:
+            """要求整窗重绘（首次显示、尺寸 / DPI / 字体 / 视图变化等）；数据变化用局部重绘。"""
+            self._frame_valid = False
             if self.hwnd:
                 user32.InvalidateRect(self.hwnd, None, False)
 
@@ -611,6 +679,7 @@ if IS_WINDOWS:
                 log.exception("dashboard refresh failed")
                 return
             self.now, self.start_ts, self.end_ts, self.data = now, start, end, data
+            self._quick_sig = self._quick_state(now)
             try:
                 paths = self.storage.app_paths() if self.storage is not None else {}
                 if self.storage is not None:
@@ -631,14 +700,165 @@ if IS_WINDOWS:
                     raw = ""
             return raw if raw in FONT_SIZE_SCALE else DEFAULT_FONT_SIZE
 
-        def _paint_sig(self):
-            """界面可见内容的状态签名：签名不变就不需要重绘。"""
+        def _quick_state(self, now: int | None = None):
+            """廉价变化检测：写库版本 / 暂停状态 / 统计区间 / 当前小时。都没变就不必查库、不必重绘。"""
+            if now is None:
+                try:
+                    now = int(self.now_fn())
+                except Exception:  # noqa: BLE001
+                    now = int(self.now or 0)
+            try:
+                bounds = range_bounds(self.range_key, int(now))
+            except Exception:  # noqa: BLE001
+                bounds = (self.start_ts, self.end_ts)
+            hour = datetime.fromtimestamp(int(now)).hour if self.range_key == "today" else -1
+            seq = getattr(self.storage, "write_seq", 0) if self.storage is not None else 0
+            return (seq, bool(getattr(self.controller, "is_paused", False)), bounds, hour,
+                    self.range_key, self.view)
+
+        def _panel_sigs_now(self) -> dict:
+            """各面板当前的内容签名：只有签名变化的面板才需要重画。"""
+            if self.view != "dashboard" or self.data is None:
+                return {}
+            d = self.data
+            k = d.get("kpis") or {}
+            hour = datetime.fromtimestamp(self.now).hour if (self.now and self.range_key == "today") else -1
             session = getattr(getattr(self.controller, "collector", None), "session", None)
             sid = session.get("id") if isinstance(session, dict) else None
-            hour = datetime.fromtimestamp(self.now).hour if self.now else -1
-            return (self.view, self.range_key, repr(self.data),
-                    bool(getattr(self.controller, "is_paused", False)), sid,
-                    hour if self.range_key == "today" else -1, self._font_size)
+            paused = bool(getattr(self.controller, "is_paused", False))
+            return {
+                "header": (paused, self.range_key),
+                "kpis": repr(k),
+                "apps": repr(d.get("top_apps")),
+                "games": repr(d.get("games")),
+                "categories": (repr(d.get("categories")), k.get("active_sec")),
+                "hourly": (repr(d.get("hourly")), hour),
+                "recent": (repr(d.get("recent")), sid, self.range_key),
+                "footer": (repr(d.get("self_usage")), self.start_ts, self._hover_action),
+            }
+
+        def _flush_collector(self) -> None:
+            """把采集器里进行中的会话 / 标记区间立刻写一次库，让界面看到最新进度。"""
+            col = getattr(self.controller, "collector", None)
+            if col is not None and hasattr(col, "flush"):
+                try:
+                    col.flush()
+                except Exception:  # noqa: BLE001
+                    log.exception("dashboard flush collector failed")
+
+        def _auto_refresh(self) -> None:
+            """定时器回调：仅在前台时刷新；在后台只记录不刷新。数据 / 状态没变时完全不查库不重绘。"""
+            if not self._is_foreground:
+                return
+            if not self.hwnd or not user32.IsWindow(self.hwnd):
+                return
+            if not user32.IsWindowVisible(self.hwnd) or user32.IsIconic(self.hwnd):
+                return
+            try:
+                now = int(self.now_fn())
+            except Exception:  # noqa: BLE001
+                return
+            if self.data is not None and self._quick_state(now) == self._quick_sig:
+                return
+            self.refresh()
+            self._after_refresh()
+
+        def _on_activate(self) -> None:
+            """窗口从后台切到前台：立刻把当前进度落库并刷新一次数据，只重绘有变化的面板。"""
+            self._flush_collector()
+            self.refresh()
+            self._after_refresh()
+
+        def _manual_refresh(self) -> None:
+            """手动刷新按钮：落库当前进度 + 重新查库 + 只重绘变化区域。"""
+            self._flush_collector()
+            self.refresh()
+            self._after_refresh()
+
+        def _after_refresh(self) -> None:
+            """refresh() 之后：对比面板签名，只重画变化的面板；整帧无效时退回整窗重绘。"""
+            new_sigs = self._panel_sigs_now()
+            if (self.view != "dashboard" or not self._frame_valid or self._frame_view != "dashboard"
+                    or self._frame_lw <= 0):
+                self._panel_sigs = {}
+                self._invalidate()
+                return
+            old = self._panel_sigs or {}
+            dirty = [name for name in PANEL_ORDER if old.get(name) != new_sigs.get(name)]
+            if dirty:
+                self._redraw_panels(dirty)
+                self._panel_sigs = new_sigs
+
+        def _panel_rect(self, name: str) -> tuple[float, float, float, float]:
+            lw, lh = self._frame_lw, self._frame_lh
+            pad = 3.0
+            if name == "header":
+                return (0.0, 0.0, lw, float(HEADER_H))
+            if name == "footer":
+                return (0.0, lh - FOOTER_H, lw, float(FOOTER_H))
+            if name == "kpis":
+                ks = self._layout.get("kpis") or []
+                if not ks:
+                    return (0.0, 0.0, lw, lh)
+                x0 = min(r[0] for r in ks)
+                y0 = min(r[1] for r in ks)
+                x1 = max(r[0] + r[2] for r in ks)
+                y1 = max(r[1] + r[3] for r in ks)
+                return (x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad)
+            r = self._layout.get(name)
+            if not r:
+                return (0.0, 0.0, lw, lh)
+            x, y, w, h = r
+            return (x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+
+        def _redraw_panels(self, names) -> None:
+            """把指定面板画进离屏帧缓存，并把各自那一块 BitBlt 到窗口 DC（其余区域不动）。"""
+            if (not self._frame_valid or self._bb_dc is None or self.view != "dashboard"
+                    or self._frame_view != "dashboard" or self._frame_lw <= 0):
+                self._invalidate()
+                return
+            bb = self._bb_dc
+            lw, lh = self._frame_lw, self._frame_lh
+            for name in names:
+                if name == "header":
+                    self._draw_header(bb, lw)
+                elif name == "kpis":
+                    self._draw_kpis(bb)
+                elif name == "apps":
+                    self._draw_apps(bb)
+                elif name == "games":
+                    self._draw_games(bb)
+                elif name == "categories":
+                    self._draw_categories(bb)
+                elif name == "hourly":
+                    self._draw_hourly(bb)
+                elif name == "recent":
+                    self._draw_recent(bb)
+                elif name == "footer":
+                    # 先铺回底部背景再重画按钮 / 文字，避免旧胶囊 / 旧文字留下残影
+                    self._fill(bb, 0.0, lh - FOOTER_H, lw, float(FOOTER_H), 0, C_BG)
+                    self._draw_footer(bb, lw, lh)
+            self._panel_redraws += 1
+            if not self.hwnd or not user32.IsWindow(self.hwnd):
+                return
+            hdc = user32.GetDC(self.hwnd)
+            if not hdc:
+                return
+            try:
+                k = self._frame_k
+                for name in names:
+                    rx, ry, rw, rh = self._panel_rect(name)
+                    x0 = int(round(rx * k))
+                    y0 = int(round(ry * k))
+                    x1 = int(round((rx + rw) * k))
+                    y1 = int(round((ry + rh) * k))
+                    cw, ch = self._bb_size
+                    x0, y0 = max(0, x0), max(0, y0)
+                    x1, y1 = min(cw, x1), min(ch, y1)
+                    if x1 > x0 and y1 > y0:
+                        gdi32.BitBlt(hdc, x0, y0, x1 - x0, y1 - y0, bb, x0, y0, SRCCOPY)
+            finally:
+                user32.ReleaseDC(self.hwnd, hdc)
 
         # ------------------------------------------------------------ 消息
         def _on_message(self, hwnd, msg, wparam, lparam):
@@ -657,12 +877,17 @@ if IS_WINDOWS:
                 info.ptMinTrackSize.y = mh
                 return 0
             if msg == WM_TIMER:
-                # 只有主界面才定时刷新；数据 / 状态没变化时不重绘（暂停、无新会话时完全不闪）
+                # 只有主界面、且窗口在前台时才定时刷新；数据没变化时不查库不重绘
                 if int(wparam) == TIMER_REFRESH and self.view == "dashboard":
-                    before = self._paint_sig()
-                    self.refresh()
-                    if self._paint_sig() != before:
-                        self._invalidate()
+                    self._auto_refresh()
+                return 0
+            if msg == WM_ACTIVATE:
+                # 切到后台：只记录不刷新；切回前台：立刻刷新一次数据
+                active = (int(wparam) & 0xFFFF) != WA_INACTIVE
+                was = self._is_foreground
+                self._is_foreground = active
+                if active and not was:
+                    self._on_activate()
                 return 0
             if msg == WM_DPICHANGED:
                 # 窗口拖到不同 DPI 的显示器：按系统建议的矩形调整窗口大小，下一次绘制自动按新 DPI 缩放
@@ -715,6 +940,7 @@ if IS_WINDOWS:
                     pass
             self._bb_dc = self._bb_bmp = self._bb_old = None
             self._bb_size = (0, 0)
+            self._frame_valid = False
 
         def _backbuffer(self, src_dc, w: int, h: int):
             """按客户区物理尺寸缓存离屏位图，返回内存 DC；创建失败返回 None（退回直接绘制）。"""
@@ -748,6 +974,9 @@ if IS_WINDOWS:
             self._hit_buttons = []
             self._tab_rects = []
             self._hover_action = None
+            self._frame_valid = False
+            self._panel_sigs = {}
+            self._quick_sig = None
             if _active_window is self:
                 _active_window = None
 
@@ -777,7 +1006,11 @@ if IS_WINDOWS:
             hover = val if kind == "button" else None
             if hover != self._hover_action:
                 self._hover_action = hover
-                self._invalidate()
+                if self.view == "dashboard" and self._frame_valid:
+                    # 主界面按钮只在底部：只重画底栏一块即可
+                    self._redraw_panels(["footer"])
+                else:
+                    self._invalidate()
 
         def _on_mouse_up(self, lparam) -> None:
             x, y = self._logical(lparam)
@@ -794,6 +1027,8 @@ if IS_WINDOWS:
             try:
                 if action == "dir":
                     self.controller.open_data_dir()
+                elif action == "refresh":
+                    self._manual_refresh()
                 elif action == "settings":
                     self.set_view("settings")
                 elif action == "back":
@@ -818,9 +1053,7 @@ if IS_WINDOWS:
             """切换字体大小档位：立即生效（清字体缓存重绘）并保存到 config.json。"""
             if key not in FONT_SIZE_SCALE:
                 return
-            self._font_size = key
-            self._fs = font_scale(key)
-            self._clear_fonts()
+            # 先落盘再切换界面状态，避免外部（验收测试）看到新档位时配置还没写完的时序竞争
             if self.config is not None:
                 try:
                     if str(self.config.get("ui_font_size", "")) != key:
@@ -828,6 +1061,9 @@ if IS_WINDOWS:
                         self.config.save()
                 except Exception:  # noqa: BLE001
                     log.exception("save ui_font_size failed")
+            self._font_size = key
+            self._fs = font_scale(key)
+            self._clear_fonts()
             self._invalidate()
 
         def _toggle_autostart(self) -> None:
@@ -940,12 +1176,31 @@ if IS_WINDOWS:
                 self._dpi_scale = scale
                 self._k = scale
                 lw, lh = w / scale, h / scale
-                mem = self._backbuffer(hdc, w, h)
-                if mem:
-                    self._draw(mem, lw, lh)
-                    gdi32.BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY)
+                same = (self._frame_valid and self._bb_dc is not None and self._bb_size == (w, h)
+                        and abs(self._frame_k - scale) < 1e-6 and self._frame_view == self.view
+                        and self._frame_font == self._font_size)
+                if same:
+                    # 帧缓存有效：只把本次需要重画的区域（rcPaint）从缓存贴到屏幕，不重画界面
+                    rp = ps.rcPaint
+                    x0, y0 = max(0, rp.left), max(0, rp.top)
+                    x1, y1 = min(w, rp.right), min(h, rp.bottom)
+                    if x1 > x0 and y1 > y0:
+                        gdi32.BitBlt(hdc, x0, y0, x1 - x0, y1 - y0, self._bb_dc, x0, y0, SRCCOPY)
                 else:
-                    self._draw(hdc, lw, lh)
+                    mem = self._backbuffer(hdc, w, h)
+                    self._frame_valid = False
+                    if mem:
+                        self._draw(mem, lw, lh)
+                        gdi32.BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY)
+                    else:
+                        self._draw(hdc, lw, lh)
+                    self._frame_valid = bool(mem)
+                    self._frame_size = (w, h)
+                    self._frame_k = scale
+                    self._frame_view = self.view
+                    self._frame_font = self._font_size
+                    self._frame_lw, self._frame_lh = lw, lh
+                    self._panel_sigs = self._panel_sigs_now() if self.view == "dashboard" else {}
                 self._paint_count += 1
             finally:
                 user32.EndPaint(hwnd, ctypes.byref(ps))
@@ -1171,9 +1426,9 @@ if IS_WINDOWS:
             ]
             for (x, y, w, h), (label, value, vcolor, sub) in zip(self._layout["kpis"], items):
                 self._card(dc, x, y, w, h)
-                self._text(dc, x + 18, y + 10, w - 36, 20, label, 12, 500, C_SUB, ellipsis=False)
-                self._text(dc, x + 18, y + 29, w - 36, 38, value, 23, 700, vcolor, ellipsis=False)
-                self._text(dc, x + 18, y + 66, w - 36, 18, sub, 11, 400, C_FAINT)
+                self._text(dc, x + 18, y + 8, w - 36, 20, label, 12, 500, C_SUB, ellipsis=False)
+                self._text(dc, x + 18, y + 26, w - 36, 36, value, 23, 700, vcolor, ellipsis=False)
+                self._text(dc, x + 18, y + 60, w - 36, 18, sub, 11, 400, C_FAINT)
 
         # ------------------------------------------------------------ 软件图标
         def _icon_bitmap(self, it: dict):
@@ -1202,114 +1457,109 @@ if IS_WINDOWS:
             self._icons[key] = (bmp, now)
             return bmp
 
-        def _draw_icon(self, dc, bmp, x: float, y: float, size: float, radius: float = 6.0) -> bool:
+        def _draw_icon(self, dc, bmp, x: float, y: float, size: float) -> bool:
+            """按原图形状直接画软件图标（保留 alpha，不加圆角框、不描边、不创建矢量路径）。"""
             if not bmp or not _gp_ok():
                 return False
             k = self._k
             X, Y = int(round(x * k)), int(round(y * k))
             S = max(1, int(round(size * k)))
-            return _gp.draw_bitmap_round(dc, bmp, X, Y, S, S, radius * k,
-                                         C_BORDER, max(1.0, round(k)))
+            return _gp.draw_bitmap(dc, bmp, X, Y, S, S)
 
-        def _monogram_badge(self, dc, x, cy, name: str, idx: int) -> None:
-            """没有图标时的回退：圆角徽标 + 名称首字（前三名保留金 / 蓝渐变）。"""
+        def _monogram_badge(self, dc, x: float, y: float, size: float, name: str, idx: int) -> None:
+            """没有图标时的回退：圆角徽标 + 名称首字（前三名保留金 / 蓝渐变），尺寸与真实图标一致。"""
             top = idx < 3
-            bx, by, bs = x, cy + 4, 22
+            bs = float(size)
+            r = max(4, int(round(bs * 0.26)))
             if idx == 0:
-                self._grad(dc, bx, by, bs, bs, 7, C_GRAD_AMBER_A, C_GRAD_AMBER_B, "d")
+                self._grad(dc, x, y, bs, bs, r, C_GRAD_AMBER_A, C_GRAD_AMBER_B, "d")
                 fg = (255, 255, 255)
             elif top:
-                self._grad(dc, bx, by, bs, bs, 7, C_GRAD_BLUE_A, C_GRAD_BLUE_B, "d")
+                self._grad(dc, x, y, bs, bs, r, C_GRAD_BLUE_A, C_GRAD_BLUE_B, "d")
                 fg = (255, 255, 255)
             else:
-                self._fill(dc, bx, by, bs, bs, 7, C_ACCENT_SOFT)
+                self._fill(dc, x, y, bs, bs, r, C_ACCENT_SOFT)
                 fg = C_ACCENT_DARK
             ch = str(idx + 1)
             for c in str(name or "").strip():
                 if c.isalnum():
                     ch = c.upper()
                     break
-            self._text(dc, bx, by, bs, bs, ch, 11, 700, fg, "center", ellipsis=False)
+            self._text(dc, x, y, bs, bs, ch, 14, 700, fg, "center", ellipsis=False)
 
-        def _rank_icon(self, dc, x, cy, it: dict, idx: int) -> None:
-            """排行榜行首：优先画软件真实图标（24px 圆角），取不到时退回首字徽标。"""
+        def _rank_icon(self, dc, x: float, cy: float, row_h: float, it: dict, idx: int) -> None:
+            """排行榜行首：优先画软件真实图标（按原图形状），取不到时退回首字徽标。"""
+            y = cy + (row_h - RANK_ICON) / 2.0
             bmp = self._icon_bitmap(it)
-            if bmp and self._draw_icon(dc, bmp, x, cy + 3, 24, 6.0):
+            if bmp and self._draw_icon(dc, bmp, x, y, RANK_ICON):
                 return
-            self._monogram_badge(dc, x, cy, str(it.get("name", "")), idx)
+            self._monogram_badge(dc, x, y, RANK_ICON, str(it.get("name", "")), idx)
 
-        # ------------------------------------------------------------ 排行榜通用行
+        # ------------------------------------------------------------ 清单行（排行榜 / 最近记录）
 
-        def _row_geom(self, x: float, w: float, pill_w: float = 50):
-            """排行榜行内各元素横向位置：徽标 / 名称 / 标签 / 进度条 / 时长。"""
-            inner_l = x + 20
-            inner_r = x + w - 20
-            dur_w = 86
+        def _row_card(self, dc, x: float, y: float, w: float, h: float) -> None:
+            """清单行小卡片：白底 + 细描边 + 圆角，每一行独立成卡，行间留白分隔。"""
+            self._fill(dc, x, y, w, h, 10, C_ROW_BG, C_ROW_BORDER)
+
+        def _row_geom(self, x: float, w: float) -> dict:
+            """排行榜行卡片内各元素横向位置：卡片 / 图标 / 两行文字 / 右侧两行（使用 / 开启）。"""
+            row_x = x + RANK_ROW_INSET
+            row_w = w - 2 * RANK_ROW_INSET
+            icon_x = row_x + RANK_ROW_PAD_X
+            text_x = icon_x + RANK_ICON + 12
+            inner_r = row_x + row_w - RANK_ROW_PAD_X
+            dur_w = 118
             dur_x = inner_r - dur_w
-            show_pill = w >= 400
-            pill_x = dur_x - 8 - pill_w
-            name_x = inner_l + 32
-            name_r = (pill_x - 8) if show_pill else (dur_x - 10)
-            avail = max(30.0, name_r - name_x)
-            name_w = min(190.0, max(60.0, avail * 0.40))
-            bar_x = name_x + name_w + 10
-            bar_w = max(0.0, name_r - bar_x)
-            return {"name_x": name_x, "name_w": name_w, "bar_x": bar_x, "bar_w": bar_w,
-                    "pill_x": pill_x if show_pill else None, "pill_w": pill_w,
-                    "dur_x": dur_x, "dur_w": dur_w}
+            text_w = max(40.0, dur_x - 12 - text_x)
+            return {"row_x": row_x, "row_w": row_w, "icon_x": icon_x,
+                    "text_x": text_x, "text_w": text_w, "dur_x": dur_x, "dur_w": dur_w}
 
-        def _rank_rows(self, dc, rect, items: list, empty_text: str, value_key, color_of,
-                       pill_of, name_weight: int = 400, title: str = "", sub: str = "",
-                       accent=None, pill_ellipsis: bool = False) -> None:
+        def _row_texts(self, dc, x: float, top: float, w: float, name: str, sub: str) -> None:
+            """行卡片内的两行文字：上方名称（12px 常规深色），下方辅助信息（10px 灰色小字，如分类标签 / 时间）。
+            文本框比文字本身高一截，给 g / y 等下伸字母留出空间，避免被矩形裁掉。"""
+            self._text(dc, x, top + 3, w, 23, name, 12, 400, C_TEXT)
+            if sub:
+                self._text(dc, x, top + 22, w, 19, sub, 10, 400, C_SUB)
+
+        def _rank_rows(self, dc, rect, items: list, empty_text: str, value_key, open_key,
+                       sub_of, title: str = "", sub: str = "") -> None:
+            """排行榜：每行一张独立的白色小卡片 —— 左侧软件真实图标，中间两行文字（名称 + 分类 / 平台），
+            右侧两行（使用时长 + 开启时长：使用 = 前台未空闲；开启 = 使用 + 挂机 + 后台）；没有悬停动效。"""
             x, y, w, h = rect
             self._card(dc, x, y, w, h)
-            rows_fit = max(1, int((h - 46 - 10) // 30))
+            rows_fit = max(1, int((h - RANK_ROWS_TOP - 6 + RANK_ROW_GAP) // (RANK_ROW_H + RANK_ROW_GAP)))
             rows = items[:min(TOP_APPS, rows_fit)]
             self._card_title(dc, x, y, w, title, sub.format(n=len(rows)) if rows else sub.split(" · ")[0])
             if not rows:
                 self._empty(dc, x + 20, y + h / 2 - 12, w - 40, 24, empty_text)
                 return
-            g = self._row_geom(x, w, pill_w=pill_of(rows[0])[1] if pill_of(rows[0]) else 50)
-            max_val = max(value_key(it) for it in rows) or 1
-            row_y = y + 44
+            g = self._row_geom(x, w)
+            row_y = y + RANK_ROWS_TOP
+            step = RANK_ROW_H + RANK_ROW_GAP
             for i, it in enumerate(rows):
-                cy = row_y + i * 30
-                self._rank_icon(dc, x + 20, cy, it, i)
-                self._text(dc, g["name_x"], cy, g["name_w"], 30, str(it.get("name", "")),
-                           13, name_weight, C_TEXT)
-                val = value_key(it)
-                pinfo = pill_of(it)
-                if g["pill_x"] is not None and pinfo:
-                    label, pw = pinfo
-                    px = g["pill_x"] + g["pill_w"] - pw
-                    self._fill(dc, px, cy + 6, pw, 18, 9, C_PILL_BG)
-                    self._text(dc, px, cy + 6, pw, 18, label, 10, 500, C_PILL_FG, "center",
-                               ellipsis=pill_ellipsis)
-                if g["bar_w"] >= 20:
-                    self._fill(dc, g["bar_x"], cy + 11, g["bar_w"], 8, 4, C_TRACK)
-                    bw = int(round(g["bar_w"] * val / max_val))
-                    if val > 0 and bw > 0:
-                        bw = min(g["bar_w"], max(6, bw))
-                        if i == 0:
-                            self._grad(dc, g["bar_x"], cy + 11, bw, 8, 4,
-                                       C_GRAD_AMBER_A, C_GRAD_AMBER_B, "h")
-                        else:
-                            self._grad(dc, g["bar_x"], cy + 11, bw, 8, 4,
-                                       C_GRAD_BLUE_A, C_GRAD_BLUE_B, "h")
-                self._text(dc, g["dur_x"], cy, g["dur_w"], 30, fmt_short(val), 12, 500, C_SUB, "right")
+                ry = row_y + i * step
+                self._row_card(dc, g["row_x"], ry, g["row_w"], RANK_ROW_H)
+                self._rank_icon(dc, g["icon_x"], ry, RANK_ROW_H, it, i)
+                self._row_texts(dc, g["text_x"], ry, g["text_w"],
+                                str(it.get("name", "")), sub_of(it))
+                self._text(dc, g["dur_x"], ry + 3, g["dur_w"], 23,
+                           f"使用 {fmt_short(value_key(it))}", 12, 400, C_TEXT, "right")
+                self._text(dc, g["dur_x"], ry + 22, g["dur_w"], 19,
+                           f"开启 {fmt_short(open_key(it))}", 10, 400, C_SUB, "right")
 
         def _draw_apps(self, dc) -> None:
             apps = [{"name": a["app_name"], "category": a["category"] or "other",
                      "process_name": a.get("process_name") or "",
-                     "value": int(a["active_sec"] or 0)} for a in (self.data.get("top_apps") or [])]
+                     "value": int(a["active_sec"] or 0),
+                     "open_sec": int(a.get("open_sec", a["active_sec"]) or 0)}
+                    for a in (self.data.get("top_apps") or [])]
 
-            def pill(a):
-                return (CATEGORIES.get(a["category"], a["category"]), 50)
+            def sub(a):
+                return CATEGORIES.get(a["category"], a["category"])
 
             self._rank_rows(dc, self._layout["apps"], apps, "该区间还没有软件记录",
-                            value_key=lambda a: a["value"],
-                            color_of=lambda a: CAT_RGB.get(a["category"], C_SUB),
-                            pill_of=pill, title="软件使用排行", sub="不含游戏 · Top {n}")
+                            value_key=lambda a: a["value"], open_key=lambda a: a["open_sec"],
+                            sub_of=sub, title="软件使用排行", sub="不含游戏 · Top {n}")
 
         def _draw_games(self, dc) -> None:
             games = []
@@ -1322,18 +1572,16 @@ if IS_WINDOWS:
                 games.append({"name": g.get("game_name") or "", "platform": g.get("platform") or "",
                               "process_name": g.get("process_name") or "",
                               "exe_path": g.get("exe_path") or "",
-                              "value": val})
+                              "value": val,
+                              "open_sec": max(int(g.get("running_sec") or 0), val)})
             games.sort(key=lambda g: (-g["value"], g["name"]))
 
-            def pill(g):
-                plat = g["platform"]
-                return (plat, 58) if plat else None
+            def sub(g):
+                return g["platform"]
 
             self._rank_rows(dc, self._layout["games"], games, "该区间还没有游戏记录",
-                            value_key=lambda g: g["value"],
-                            color_of=lambda g: C_GAME,
-                            pill_of=pill, name_weight=500, title="游戏排行榜",
-                            sub="按前台游玩时长 · Top {n}", accent=C_GAME, pill_ellipsis=True)
+                            value_key=lambda g: g["value"], open_key=lambda g: g["open_sec"],
+                            sub_of=sub, title="游戏排行榜", sub="按前台游玩时长 · Top {n}")
 
         def _draw_categories(self, dc) -> None:
             x, y, w, h = self._layout["categories"]
@@ -1379,43 +1627,73 @@ if IS_WINDOWS:
         def _draw_recent(self, dc) -> None:
             x, y, w, h = self._layout["recent"]
             self._card(dc, x, y, w, h)
-            rows_fit = max(1, int((h - 44 - 10) // 28))
+            rows_fit = max(1, int((h - RECENT_ROWS_TOP - 6 + RECENT_ROW_GAP)
+                                  // (RECENT_ROW_H + RECENT_ROW_GAP)))
             rows = (self.data.get("recent") or [])[:min(RECENT_LIMIT, rows_fit)]
             self._card_title(dc, x, y, w, "最近记录",
                              f"所选区间内最新 {len(rows)} 条" if rows else "所选区间内最新记录")
             if not rows:
                 self._empty(dc, x + 20, y + h / 2 - 12, w - 40, 24)
                 return
-            t_w = 46 if self.range_key == "today" else 76
-            name_x = x + 20 + t_w + 28
-            dur_w = 86
-            dur_x = x + w - 20 - dur_w
-            name_w = max(40.0, dur_x - 8 - name_x)
-            row_y = y + 44
+            row_x = x + RECENT_ROW_INSET
+            row_w = w - 2 * RECENT_ROW_INSET
+            icon_x = row_x + RANK_ROW_PAD_X
+            text_x = icon_x + RECENT_ICON + 12
+            inner_r = row_x + row_w - RANK_ROW_PAD_X
+            dur_w = 88
+            dur_x = inner_r - dur_w
+            text_w = max(40.0, dur_x - 12 - text_x)
+            row_y = y + RECENT_ROWS_TOP
+            step = RECENT_ROW_H + RECENT_ROW_GAP
             current_id = None
             session = getattr(getattr(self.controller, "collector", None), "session", None)
             if isinstance(session, dict):
                 current_id = session.get("id")
+
             for i, ev in enumerate(rows):
-                cy = row_y + i * 28
-                dt = datetime.fromtimestamp(ev["start_ts"])
-                tstr = dt.strftime("%H:%M") if self.range_key == "today" else dt.strftime("%m-%d %H:%M")
-                self._text(dc, x + 20, cy, t_w, 28, tstr, 11, 400, C_FAINT, ellipsis=False)
+                ry = row_y + i * step
+                self._row_card(dc, row_x, ry, row_w, RECENT_ROW_H)
+                kind = ev.get("kind") or "active"
+                is_mark = kind in ("idle", "background")
+                s0 = datetime.fromtimestamp(ev["start_ts"])
+                if is_mark:
+                    s1 = datetime.fromtimestamp(max(ev["start_ts"], ev.get("end_ts") or ev["start_ts"]))
+                    if self.range_key == "today":
+                        sub = f"{s0:%H:%M}–{s1:%H:%M}"
+                    elif s0.date() == s1.date():
+                        sub = f"{s0:%m-%d %H:%M}–{s1:%H:%M}"
+                    else:
+                        sub = f"{s0:%m-%d %H:%M}–{s1:%m-%d %H:%M}"
+                else:
+                    sub = s0.strftime("%H:%M") if self.range_key == "today" else s0.strftime("%m-%d %H:%M")
                 cat = ev["category"] or "other"
-                ibmp = self._icon_bitmap({"process_name": ev.get("process_name") or ""})
-                if not (ibmp and self._draw_icon(dc, ibmp, x + 20 + t_w + 5, cy + 5, 18, 4.5)):
-                    self._dot(dc, x + 20 + t_w + 8, cy + 10, 8, CAT_RGB.get(cat, C_SUB))
-                self._text(dc, name_x, cy, name_w, 28, ev["app_name"], 12, 500, C_TEXT)
-                if current_id is not None and ev.get("id") == current_id:
+                bmp = self._icon_bitmap({"process_name": ev.get("process_name") or ""})
+                icon_y = ry + (RECENT_ROW_H - RECENT_ICON) / 2.0
+                if not (bmp and self._draw_icon(dc, bmp, icon_x, icon_y, RECENT_ICON)):
+                    self._dot(dc, icon_x + (RECENT_ICON - 8) / 2.0, ry + (RECENT_ROW_H - 8) / 2.0,
+                              8, CAT_RGB.get(cat, C_SUB))
+                self._row_texts(dc, text_x, ry, text_w, ev["app_name"], sub)
+                if is_mark:
+                    # 挂机 / 后台区间：右侧打标签，表示「开着但没在用」，不计入使用时长
+                    idle = kind == "idle"
+                    tag = "挂机" if idle else "后台"
+                    pw = self._tw(dc, tag, 11, 600) + 18
+                    px = inner_r - pw
+                    py = ry + (RECENT_ROW_H - 20) / 2.0
+                    self._fill(dc, px, py, pw, 20, 10, C_AMBER_SOFT if idle else C_SEG_BG)
+                    self._text(dc, px, py, pw, 20, tag, 11, 600, C_AMBER if idle else C_SUB,
+                               "center", ellipsis=False)
+                elif current_id is not None and ev.get("id") == current_id:
                     tag = "进行中"
                     pw = self._tw(dc, tag, 11, 600) + 18
-                    px = x + w - 20 - pw
-                    self._fill(dc, px, cy + 4, pw, 20, 10, C_GREEN_SOFT)
-                    self._text(dc, px, cy + 4, pw, 20, tag, 11, 600, C_GREEN_DARK, "center",
+                    px = inner_r - pw
+                    py = ry + (RECENT_ROW_H - 20) / 2.0
+                    self._fill(dc, px, py, pw, 20, 10, C_GREEN_SOFT)
+                    self._text(dc, px, py, pw, 20, tag, 11, 600, C_GREEN_DARK, "center",
                                ellipsis=False)
                 else:
-                    self._text(dc, dur_x, cy, dur_w, 28, fmt_short(ev["duration_sec"]), 12, 500,
-                               C_SUB, "right")
+                    self._text(dc, dur_x, ry, dur_w, RECENT_ROW_H, fmt_short(ev["duration_sec"]),
+                               12, 400, C_BODY, "right")
 
         def _draw_hourly(self, dc) -> None:
             x, y, w, h = self._layout["hourly"]
@@ -1458,8 +1736,8 @@ if IS_WINDOWS:
             bh = 32
             x0 = self._layout.get("x0", MARGIN)
             right = x0 + self._layout.get("content_w", w - 2 * MARGIN)
-            # 右侧白色药丸按钮（从右向左排）；年度报告仍可从托盘右键菜单打开
-            buttons = [("数据目录", "dir"), ("设置", "settings")]
+            # 右侧白色药丸按钮（从右向左排）：刷新 / 数据目录 / 设置；年度报告仍可从托盘右键菜单打开
+            buttons = [("刷新", "refresh"), ("数据目录", "dir"), ("设置", "settings")]
             bx_right = right
             rects = []
             for label, action in buttons:
@@ -1490,7 +1768,7 @@ if IS_WINDOWS:
 
             if self.start_ts:
                 start = datetime.fromtimestamp(self.start_ts)
-                left = (f"统计区间：{start:%Y-%m-%d %H:%M} 至现在 · 每 {REFRESH_MS // 1000} 秒自动刷新"
+                left = (f"统计区间：{start:%Y-%m-%d %H:%M} 至现在 · 前台每 {REFRESH_MS // 1000} 秒自动刷新"
                         f" · 数据只保存在本机")
             else:
                 left = "数据只保存在本机"

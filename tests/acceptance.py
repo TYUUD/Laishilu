@@ -54,6 +54,7 @@ class FakeBackend:
             pid=100, process_name="Code.exe", exe_path=r"C:\Apps\Code.exe",
             window_title="main.py - VS Code", class_name="Chrome_WidgetWin_1")
         self.procs: list[tuple[int, str, str]] = [(100, "Code.exe", r"C:\Apps\Code.exe")]
+        self.visible_pids: set[int] = set()   # 拥有可见顶层窗口的 PID（后台区间白名单之一）
 
     def is_locked(self):
         return self.locked
@@ -66,6 +67,9 @@ class FakeBackend:
 
     def list_processes(self):
         return list(self.procs)
+
+    def visible_window_pids(self):
+        return set(self.visible_pids)
 
 
 class Env:
@@ -270,6 +274,7 @@ class AcceptanceTests(unittest.TestCase):
         env2.be.fg = win32.ForegroundInfo(
             pid=os.getpid(), process_name="来时路.exe", exe_path=r"C:\Apps\来时路.exe",
             window_title="来时路", class_name="LaishiluDashboardWnd")
+        env2.be.procs = [(os.getpid(), "来时路.exe", r"C:\Apps\来时路.exe")]  # 自身进程不记后台开启
         t1 = env2.clock.t
         env2.col.tick(t1)
         for i in range(1, 5):
@@ -293,26 +298,30 @@ class AcceptanceTests(unittest.TestCase):
         for i in range(1, 13):  # 活跃 60s
             env.clock.t = t0 + i * 5
             env.col.tick(env.clock.t)
-        # 空闲阈值 300s：5s 步进涨到 300
+        # 空闲阈值 300s：5s 步进涨到 300（此前空闲不足阈值，仍算活跃）
         for i in range(1, 61):
             env.clock.t = t0 + 60 + i * 5
             env.be.idle = i * 5.0
             env.col.tick(env.clock.t)
         self.assertTrue(env.col.is_idle)
+        # 使用时长只算到真正开始空闲的时刻（t0+60）：活跃 60s，结束时间截到 t0+60，不再把空闲算进会话
         evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec, idle_sec FROM usage_events")
         self.assertEqual(len(evs), 1)
-        start, end, dur, idle = evs[0]
-        self.assertEqual(end - start, 360)
-        self.assertEqual(idle, 300)
-        self.assertEqual(dur, 60)          # 空闲 5 分钟不计活跃
-        self.assertEqual(dur + idle, end - start)
-        # 继续空闲 60s：不产生新会话
+        self.assertEqual(evs[0], (t0, t0 + 60, 60, 0))
+        # 但软件仍开着：记一段「挂机」区间（t0+60 起），不算使用、只算开启
+        marks = rows(env.st.conn, "SELECT app_name, kind, start_ts, end_ts FROM usage_marks")
+        self.assertEqual(marks, [("Visual Studio Code", "idle", t0 + 60, t0 + 360)])
+        # 继续空闲 60s：不产生新会话，挂机区间继续延长；进程仍在，不会新建后台区间
         for i in range(12):
             env.clock.t += 5
             env.be.idle += 5
             env.col.tick(env.clock.t)
         self.assertEqual(env.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 1)
-        # 恢复输入：开新会话并正常计时
+        marks = rows(env.st.conn, "SELECT kind, start_ts, end_ts FROM usage_marks ORDER BY id")
+        self.assertEqual(len(marks), 1)
+        self.assertEqual(marks[0][:2], ("idle", t0 + 60))
+        self.assertEqual(marks[0][2], t0 + 420)
+        # 恢复输入：挂机区间收尾，开新会话并正常计时
         env.be.idle = 0.0
         env.clock.t += 5
         env.col.tick(env.clock.t)
@@ -326,6 +335,55 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(evs[1][0], resume_ts)
         self.assertEqual(evs[1][2], 35)
         self.assertEqual(evs[1][3], 0)
+        marks = rows(env.st.conn, "SELECT kind, start_ts, end_ts FROM usage_marks ORDER BY id")
+        self.assertEqual(marks, [("idle", t0 + 60, resume_ts)])
+        # 开启时长 = 使用 60 + 挂机 365 + 使用 35 = 460；使用时长仍只有 95
+        from laishilu.dashboard_ui import build_dashboard_data
+        got = build_dashboard_data(env.st.conn, t0 - 3600, t0 + 3600)
+        self.assertEqual(got["kpis"]["active_sec"], 95)
+        self.assertEqual(got["kpis"]["idle_sec"], 365)
+        code = [a for a in got["top_apps"] if a["app_name"] == "Visual Studio Code"][0]
+        self.assertEqual((code["active_sec"], code["open_sec"], code["idle_sec"], code["background_sec"]),
+                         (95, 460, 365, 0))
+        # 最近记录里挂机区间单独成行（kind=idle，带区间时长），不算在使用会话里
+        self.assertEqual([r["kind"] for r in got["recent"]], ["active", "idle", "active"])
+        self.assertEqual(got["recent"][1]["duration_sec"], 365)
+
+        # 后台运行：不在前台但仍在运行的软件 → background 区间，只算开启不算使用；
+        # 只给「用户认得」的软件记：① 以前进过前台的软件（微信，历史里有记录）；
+        # ② 当前有可见窗口的软件（QQ，pid 300 在可见窗口集合里）；
+        # 从没在前台出现过、也没有可见窗口的系统组件 / 后台辅助进程（noisedesktopextension.exe 等）不记
+        env2 = make_env(game_scan_interval_sec=10, flush_interval_sec=30)
+        old_id = env2.st.create_event("微信", "WeChat.exe", 5200, "微信", b_pre := env2.clock.t - 7200,
+                                      "communication")
+        env2.st.update_event(old_id, b_pre + 100, 100, 0)
+        env2.be.procs = [
+            (100, "Code.exe", r"C:\Apps\Code.exe"),
+            (200, "WeChat.exe", r"C:\Program Files\Tencent\WeChat\WeChat.exe"),
+            (300, "QQ.exe", r"C:\Program Files\Tencent\QQNT\QQ.exe"),
+            (400, "noisedesktopextension.exe", r"C:\Program Files\WindowsApps\StoreDesktopExtension\noisedesktopextension.exe"),
+            (401, "noisehelper.exe", r"C:\Program Files\Vendor\Helper\noisehelper.exe"),
+        ]
+        env2.be.visible_pids = {300}
+        b0 = env2.clock.t
+        env2.col.tick(b0)
+        for i in range(1, 7):  # 30s
+            env2.clock.t = b0 + i * 5
+            env2.col.tick(env2.clock.t)
+        env2.col.stop(env2.clock.t)
+        evs2 = rows(env2.st.conn, "SELECT app_name, duration_sec FROM usage_events WHERE start_ts >= ?", (b0,))
+        self.assertEqual(evs2, [("Visual Studio Code", 30)])
+        marks2 = rows(env2.st.conn, "SELECT app_name, kind, start_ts, end_ts FROM usage_marks ORDER BY id")
+        self.assertEqual(marks2, [("微信", "background", b0, b0 + 30), ("QQ", "background", b0, b0 + 30)])
+        got2 = build_dashboard_data(env2.st.conn, b0 - 3600, b0 + 3600)
+        self.assertEqual(got2["kpis"]["active_sec"], 30)
+        self.assertEqual(got2["kpis"]["background_sec"], 60)
+        self.assertIn("background", [r["kind"] for r in got2["recent"]])
+        # 微信只有后台开启、没有前台使用 → 不进「软件使用排行」；系统辅助进程不出现在任何地方
+        self.assertEqual([a["app_name"] for a in got2["top_apps"]], ["Visual Studio Code"])
+        shown = [r["app_name"] for r in got2["recent"]]
+        self.assertNotIn("noisedesktopextension.exe", shown)
+        self.assertEqual({m[0] for m in marks2}, {"微信", "QQ"})
 
     # ---------------------------------------------------------- FR-05
     def test_fr05_lock_and_sleep(self):
@@ -938,13 +996,13 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(win.data["kpis"]["sessions"], exp["kpis"]["sessions"])
         self.assertEqual(len(win.data["recent"]), 6)
 
-        # 底部按钮：等一次绘制拿到命中区域；「打开年度报告」已移除，只保留「数据目录」「设置」
+        # 底部按钮：等一次绘制拿到命中区域；「打开年度报告」已移除，保留「刷新」「数据目录」「设置」
         for _ in range(80):
-            if len(win._hit_buttons) >= 2:
+            if len(win._hit_buttons) >= 3:
                 break
             time.sleep(0.05)
         btn = {a: (x, y, w, h) for x, y, w, h, a in win._hit_buttons}
-        self.assertEqual(set(btn), {"dir", "settings"})
+        self.assertEqual(set(btn), {"refresh", "dir", "settings"})
         # 离屏双缓冲：整帧画到内存位图后一次 BitBlt 上屏，位图尺寸 = 客户区物理像素
         self.assertTrue(win._bb_dc, "应使用离屏双缓冲绘制")
         crc = wt.RECT()
@@ -964,6 +1022,53 @@ class AcceptanceTests(unittest.TestCase):
         u32.PostMessageW(hwnd, 0x0113, 1, 0)  # WM_TIMER, TIMER_REFRESH
         time.sleep(0.35)
         self.assertEqual(win._paint_count, paints, "数据未变化时定时器不应触发重绘")
+
+        # 手动刷新按钮：有新数据时点一下立即刷新，只重绘受影响的面板（不整窗重画）
+        env.st.conn.execute(
+            "INSERT INTO usage_events(app_name, process_name, pid, window_title, start_ts, end_ts, "
+            "duration_sec, idle_sec, category, game_name) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("刷新测试应用", "RefreshCheck.exe", 999, "", env.clock.t - 1200, env.clock.t - 1140,
+             60, 0, "other", None))
+        env.st.conn.commit()
+        before_sessions = win.data["kpis"]["sessions"]
+        pr0, pc0 = win._panel_redraws, win._paint_count
+        bx, by, bw, bh = btn["refresh"]
+        u32.PostMessageW(hwnd, 0x0202, 0,
+                         (int(round((by + bh / 2) * sc)) << 16) | int(round((bx + bw / 2) * sc)))
+        for _ in range(80):
+            if win.data and win.data["kpis"]["sessions"] == before_sessions + 1:
+                break
+            time.sleep(0.05)
+        self.assertEqual(win.data["kpis"]["sessions"], before_sessions + 1)
+        self.assertGreater(win._panel_redraws, pr0, "手动刷新应重绘受影响的面板")
+        self.assertEqual(win._paint_count, pc0, "局部重绘不应整窗重画")
+
+        # 在后台只记录不刷新；切回前台立刻刷新一次（WM_ACTIVATE）
+        u32.PostMessageW(hwnd, 0x0006, 0, 0)  # WM_ACTIVATE, WA_INACTIVE
+        for _ in range(40):
+            if win._is_foreground is False:
+                break
+            time.sleep(0.05)
+        self.assertFalse(win._is_foreground)
+        cur_sessions = win.data["kpis"]["sessions"]
+        env.st.conn.execute(
+            "INSERT INTO usage_events(app_name, process_name, pid, window_title, start_ts, end_ts, "
+            "duration_sec, idle_sec, category, game_name) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("后台新增应用", "BgOnly.exe", 998, "", env.clock.t - 600, env.clock.t - 540,
+             60, 0, "other", None))
+        env.st.conn.commit()
+        u32.PostMessageW(hwnd, 0x0113, 1, 0)  # 后台时的定时器
+        time.sleep(0.4)
+        self.assertEqual(win.data["kpis"]["sessions"], cur_sessions, "后台时不应刷新界面")
+        u32.PostMessageW(hwnd, 0x0006, 1, 0)  # WM_ACTIVATE, WA_ACTIVE → 立刻刷新
+        for _ in range(80):
+            if win.data and win.data["kpis"]["sessions"] == cur_sessions + 1:
+                break
+            time.sleep(0.05)
+        self.assertEqual(win.data["kpis"]["sessions"], cur_sessions + 1, "切回前台应立刻刷新数据")
+        self.assertTrue(win._is_foreground)
+        # 恢复前台后，等窗口中任何挂起的重绘完成再继续
+        time.sleep(0.15)
 
         # 拖拽缩放：缩小到最小尺寸附近 → 切到紧凑布局；恢复原尺寸 → 回到宽屏布局
         rc = wt.RECT()
@@ -1017,7 +1122,7 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("gdiplus", ui_src)
         self.assertIn("CLEARTYPE_QUALITY", ui_src)
         self.assertIn("ensure_fonts", ui_src)
-        # 视觉：浅灰纯色底 + 白色圆角卡片（无渐变背景 / 柔光 / 玻璃），进度条与柱状图保留渐变
+        # 视觉：浅灰纯色底 + 白色圆角卡片（无渐变背景 / 柔光 / 玻璃），柱状图与回退徽标保留渐变
         self.assertIn("fill_round_rect_grad", ui_src)
         self.assertIn("_backdrop", ui_src)
         self.assertIn("C_BG = ", ui_src)
@@ -1048,9 +1153,32 @@ class AcceptanceTests(unittest.TestCase):
         # 设置页在主界面窗口内：窗口类只有 LaishiluDashboardWnd，不再有独立设置窗口类
         self.assertNotIn("LaishiluSettingsWnd", ui_src)
         self.assertIn("返回主页面", ui_src)
-        # 排行榜 / 最近记录行首显示软件真实图标（exe 内嵌图标 → GDI+ 位图），取不到退回名称首字徽标
+        # 排行榜 / 最近记录行首显示软件真实图标（exe 内嵌图标 → GDI+ 位图，按原图形状直接绘制，不裁剪不加框），
+        # 取不到退回名称首字徽标；排行榜不再画进度条，只展示图标、名称、分类/平台标签与时长
         self.assertIn("_rank_icon", ui_src)
-        self.assertIn("draw_bitmap_round", ui_src)
+        # 清单行（排行榜 / 最近记录）：每行一张独立的白色小卡片（白底 + 细描边 + 圆角 + 行间留白），
+        # 卡片内两行文字（上方名称、下方分类/平台标签或时间），右侧时长；真实图标按原图形状显示；
+        # 悬停动效（胶囊浮起 / 投影 / 让位）已整体取消
+        self.assertIn("C_ROW_BG", ui_src)
+        self.assertIn("C_ROW_BORDER", ui_src)
+        self.assertIn("RANK_ROW_GAP", ui_src)
+        self.assertIn("RECENT_ROW_GAP", ui_src)
+        self.assertIn("_row_card(", ui_src)
+        self.assertIn("_row_texts(", ui_src)
+        for gone in ("ROW_HOVER", "SH_LAYERS", "_float_pill", "_float_shadow", "_pill_shadow",
+                     "_row_rects", "_hit_row", "_hover_row", "_row_anim", "TIMER_ANIM",
+                     "WM_MOUSELEAVE", "TrackMouseEvent", "C_ROW_DIVIDER", "C_FLOAT_SHADOW",
+                     "_mix(", "make_pill_shadow", "draw_bitmap_alpha"):
+            self.assertNotIn(gone, ui_src, f"悬停动效残留：{gone}")
+        self.assertIn("_gp.draw_bitmap", ui_src)
+        self.assertNotIn("draw_bitmap_round", ui_src)
+        self.assertIn("GdipDrawImageRectI", gp_src)
+        self.assertNotIn("GdipSetClipPath", gp_src)
+        self.assertNotIn("GdipCreateBitmapFromScan0", gp_src)
+        self.assertNotIn("GdipSetImageAttributesColorMatrix", gp_src)
+        self.assertNotIn("make_pill_shadow", gp_src)
+        self.assertNotIn("draw_bitmap_alpha", gp_src)
+        self.assertNotIn("bar_x", ui_src)
         self.assertIn("GdipCreateBitmapFromHICON", gp_src)
         icons_src = (ROOT / "laishilu" / "icons.py").read_text(encoding="utf-8")
         self.assertIn("PrivateExtractIconsW", icons_src)
@@ -1354,7 +1482,7 @@ FR_META = {
     "test_fr01_autostart": ("FR-01", "开机自启：HKCU Run，pythonw 无窗口，无需管理员"),
     "test_fr02_timesync": ("FR-02", "联网校时：NTP 优先 → HTTPS 兜底 → 本机时钟回退"),
     "test_fr03_foreground_polling": ("FR-03", "前台窗口采集：切窗口 10 秒内落库"),
-    "test_fr04_idle_not_active": ("FR-04", "空闲检测：空闲 5 分钟不计活跃，恢复后开新会话"),
+    "test_fr04_idle_not_active": ("FR-04", "空闲/后台标记：不计使用时长但记开启时长（空闲 5 分钟起标挂机区间；后台只给用过的或有可见窗口的软件标后台区间，无窗口的陌生系统组件 / 辅助进程不记；恢复后开新会话）"),
     "test_fr05_lock_and_sleep": ("FR-05", "锁屏/睡眠：不产生活跃时长，醒后重新开始"),
     "test_fr06_game_identification": ("FR-06", "游戏识别：前台/后台/平台/自定义映射，启动器不算游戏"),
     "test_fr07_daily_backup": ("FR-07", "每日 gzip 备份 + 恢复校验 + 14 份轮转"),
@@ -1365,8 +1493,8 @@ FR_META = {
     "test_fr12_compliance": ("FR-12", "红线：仅标准库、无保存弹窗、无管理员、无改系统时间"),
     "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
     "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
-    "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮（数据目录/设置）、自动刷新、单实例唤起；"
-                                           "可拖拽缩放 + 自适应布局 + GDI+ 矢量抗锯齿 + 内置思源黑体；离屏双缓冲不闪烁、数据未变不重绘；"
+    "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮（刷新/数据目录/设置）、前后台刷新（后台只记录不刷新，切前台立即刷新）、手动刷新、挂机/后台标记行、开启时长、单实例唤起；"
+                                           "可拖拽缩放 + 自适应布局 + GDI+ 矢量抗锯齿 + 内置思源黑体；离屏双缓冲不闪烁、帧缓存只重绘变化面板；"
                                            "排除自身（角落展示）；独立游戏排行榜"),
     "test_fr16_settings_data_archive_reset": ("FR-16", "设置页（整合在主界面窗口内，右上角返回）：显示当前数据位置并可打开文件夹；"
                                                         "存档位置可更改；重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录；"

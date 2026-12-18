@@ -67,6 +67,22 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
     rng = (int(start_ts), int(end_ts))
     where = "WHERE start_ts >= ? AND start_ts < ?"
 
+    # 挂机 / 后台标记区间（usage_marks）：只算「开启时长」，不算使用（活跃）时长
+    mark_rows = conn.execute(
+        f"SELECT app_name, kind, "
+        f"SUM(MAX(0, MIN(COALESCE(end_ts, start_ts), ?) - MAX(start_ts, ?))) AS sec "
+        f"FROM usage_marks WHERE start_ts < ? AND COALESCE(end_ts, start_ts) > ? "
+        f"AND NOT {SELF_MATCH_SQL} GROUP BY app_name, kind",
+        (int(end_ts), int(start_ts), int(end_ts), int(start_ts))).fetchall()
+    marks_by_app: dict[str, dict] = {}
+    idle_mark_sec = 0
+    for r in mark_rows:
+        sec = int(r["sec"] or 0)
+        kind = r["kind"]
+        if kind == "idle":
+            idle_mark_sec += sec
+        marks_by_app.setdefault(r["app_name"], {})[kind] = marks_by_app.get(r["app_name"], {}).get(kind, 0) + sec
+
     k = conn.execute(
         f"SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_sec),0) AS active_sec, "
         f"COALESCE(SUM(idle_sec),0) AS idle_sec, "
@@ -89,7 +105,9 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
 
     kpis = {
         "active_sec": int(k["active_sec"] or 0),
-        "idle_sec": int(k["idle_sec"] or 0),
+        # 空闲未计入 = 旧数据里会话自带的 idle_sec（兼容历史记录）+ 新的挂机标记区间
+        "idle_sec": int(k["idle_sec"] or 0) + idle_mark_sec,
+        "background_sec": sum(int(v.get("background", 0)) for v in marks_by_app.values()),
         "sessions": int(k["sessions"] or 0),
         "app_count": int(k["app_count"] or 0),
         "game_count": int(k["game_count"] or 0),
@@ -101,16 +119,24 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         "peak_day_sec": int(peak["s"]) if peak else 0,
     }
 
-    top_apps = [
-        {"app_name": r["app_name"], "category": r["category"] or "other",
-         "process_name": r["process_name"] or "",
-         "active_sec": int(r["active_sec"] or 0), "sessions": int(r["sessions"] or 0)}
-        for r in conn.execute(
+    top_apps = []
+    for r in conn.execute(
             f"SELECT app_name, MAX(category) AS category, MAX(process_name) AS process_name, "
             f"SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
             f"FROM usage_events {where} AND game_name IS NULL {NOT_SELF_SQL} "
-            f"GROUP BY app_name ORDER BY active_sec DESC, app_name LIMIT 15", rng)
-    ]
+            f"GROUP BY app_name ORDER BY active_sec DESC, app_name LIMIT 15", rng):
+        active = int(r["active_sec"] or 0)
+        m = marks_by_app.get(r["app_name"], {})
+        idle_m = int(m.get("idle", 0))
+        bg_m = int(m.get("background", 0))
+        top_apps.append({
+            "app_name": r["app_name"], "category": r["category"] or "other",
+            "process_name": r["process_name"] or "",
+            "active_sec": active, "sessions": int(r["sessions"] or 0),
+            # 开启 = 使用（前台未空闲活跃）+ 挂机 + 后台运行
+            "idle_sec": idle_m, "background_sec": bg_m,
+            "open_sec": active + idle_m + bg_m,
+        })
 
     categories = [
         {"category": r["category"] or "other", "active_sec": int(r["active_sec"] or 0),
@@ -166,6 +192,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
                              or r["process_name"] or ""),
             "exe_path": (run["exe_path"] if run and run["exe_path"] else "") or "",
             "foreground_sec": fg, "background_sec": bg, "running_sec": max(run_sec, fg),
+            "open_sec": max(run_sec, fg),
             "sessions": int(r["sessions"] or 0), "launches": int(run["launches"] or 0) if run else 0,
         })
     for name, run in runs.items():
@@ -175,6 +202,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
             "game_name": name, "platform": run["platform"] or "",
             "process_name": run["process_name"] or "", "exe_path": run["exe_path"] or "",
             "foreground_sec": 0, "background_sec": max(0, run_sec - run_fg), "running_sec": run_sec,
+            "open_sec": run_sec,
             "sessions": 0, "launches": int(run["launches"] or 0),
         })
     games.sort(key=lambda g: (-g["foreground_sec"], -g["running_sec"], g["game_name"]))
@@ -406,20 +434,24 @@ def render_html(data: dict, year: int, label: str = "", generated_ts: int | None
     parts.append('<div class="section card"><h2>软件使用排行<small>不含游戏，Top 15</small></h2>')
     if data["top_apps"]:
         max_app = max(a["active_sec"] for a in data["top_apps"]) or 1
-        parts.append('<table><thead><tr><th>#</th><th>软件</th><th>分类</th><th class="num">活跃时长</th>'
+        parts.append('<table><thead><tr><th>#</th><th>软件</th><th>分类</th><th class="num">使用时长</th>'
+                     '<th class="num">开启时长</th>'
                      '<th class="bar-cell">占比</th><th class="num">会话</th></tr></thead><tbody>')
         for i, a in enumerate(data["top_apps"], 1):
             rank_cls = "rank top" if i <= 3 else "rank"
             pct = a["active_sec"] / total * 100 if total else 0
             cat_name = CATEGORIES.get(a["category"], a["category"])
+            open_sec = int(a.get("open_sec", a["active_sec"]) or 0)
             parts.append(
                 f'<tr><td><span class="{rank_cls}">{i}</span></td>'
                 f'<td><strong>{esc(a["app_name"])}</strong></td>'
                 f'<td><span class="pill">{esc(cat_name)}</span></td>'
                 f'<td class="num">{esc(fmt_duration(a["active_sec"]))}</td>'
+                f'<td class="num">{esc(fmt_duration(open_sec))}</td>'
                 f'<td class="bar-cell"><div class="bar"><i style="width:{a["active_sec"] / max_app * 100:.1f}%"></i></div></td>'
                 f'<td class="num">{a["sessions"]}</td></tr>')
         parts.append('</tbody></table>')
+        parts.append('<div class="hint">「使用时长」= 软件在前台且未空闲的活跃时间；「开启时长」= 使用时长 + 挂机（空闲 / 锁屏）+ 后台运行的时间，只算软件开着，不算使用。</div>')
     else:
         parts.append('<div class="empty">该区间没有软件使用记录</div>')
     parts.append('</div>')
