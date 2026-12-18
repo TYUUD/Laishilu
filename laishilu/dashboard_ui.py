@@ -47,8 +47,10 @@ from pathlib import Path
 
 from . import gdiplus as _gp
 from . import icons as _icons
+from . import rename_ui as _rename_ui
 from . import report as _report
 from . import settings_ui as _sui
+from . import taxonomy as _taxonomy
 from .config import CATEGORIES
 from .fonts import ensure_fonts
 from .install import Autostart
@@ -61,8 +63,8 @@ IS_WINDOWS = sys.platform == "win32"
 # ================================================================ 数据层
 RANGE_TABS = [("today", "今日"), ("week", "本周"), ("month", "本月"), ("year", "今年")]
 REFRESH_MS = 5000
-RECENT_LIMIT = 6
-TOP_APPS = 6
+RECENT_LIMIT = 50       # 最近记录最多保留 50 条（超出时在模块内滚动查看）
+TOP_APPS = 15           # 软件使用排行 / 游戏排行榜最多各 15 条（超出时在模块内滚动查看）
 RANK_ICON = 28          # 排行榜行首软件图标边长（逻辑像素）
 RANK_ROW_H = 44         # 排行榜单行小卡片高度（两行文字：名称 + 分类标签）
 RANK_ROW_GAP = 5        # 排行榜行卡片之间的间距
@@ -122,8 +124,11 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
     """复用年度报告的聚合结果（已排除「来时路」自身），并补上「最近记录」列表。
 
     最近记录 = 使用会话（kind=active）+ 挂机 / 后台标记区间（kind=idle / background），
-    按开始时间倒序合并；标记区间只算开启时长，不算使用时长。"""
+    按开始时间倒序合并；标记区间只算开启时长，不算使用时长。
+    同一软件、同一类型且起止时间完全相同的重复记录只保留一条；最多返回 recent_limit 条。"""
     data = _report.build_report_data(conn, start_ts, end_ts)
+    limit = int(recent_limit)
+    fetch = max(limit * 4, 200)
     events = [
         {"kind": "active", "id": int(r["id"]), "app_name": r["app_name"],
          "category": r["category"] or "other", "process_name": r["process_name"] or "",
@@ -133,14 +138,14 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
             "SELECT id, app_name, category, process_name, game_name, start_ts, end_ts, duration_sec "
             f"FROM usage_events WHERE start_ts >= ? AND start_ts < ? {_report.NOT_SELF_SQL} "
             "ORDER BY start_ts DESC, id DESC LIMIT ?",
-            (int(start_ts), int(end_ts), int(recent_limit)))
+            (int(start_ts), int(end_ts), fetch))
     ]
     marks = []
     for r in conn.execute(
-            "SELECT id, app_name, category, process_name, start_ts, end_ts, kind FROM usage_marks "
+            "SELECT id, app_name, category, process_name, game_name, start_ts, end_ts, kind FROM usage_marks "
             f"WHERE start_ts < ? AND COALESCE(end_ts, start_ts) > ? AND NOT {_report.SELF_MATCH_SQL} "
             "ORDER BY start_ts DESC, id DESC LIMIT ?",
-            (int(end_ts), int(start_ts), int(recent_limit))):
+            (int(end_ts), int(start_ts), fetch)):
         st = int(r["start_ts"])
         et = int(r["end_ts"] if r["end_ts"] is not None else r["start_ts"])
         et = min(max(et, st), int(end_ts))
@@ -149,19 +154,26 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
         marks.append({
             "kind": "idle" if r["kind"] == "idle" else "background", "id": int(r["id"]),
             "app_name": r["app_name"], "category": r["category"] or "other",
-            "process_name": r["process_name"] or "", "game_name": None,
+            "process_name": r["process_name"] or "", "game_name": r["game_name"],
             "start_ts": st, "end_ts": et, "duration_sec": et - st})
     recent: list[dict] = []
+    seen: set[tuple] = set()
     ei = mi = 0
-    while len(recent) < int(recent_limit) and (ei < len(events) or mi < len(marks)):
+    while len(recent) < limit and (ei < len(events) or mi < len(marks)):
         e = events[ei] if ei < len(events) else None
         m = marks[mi] if mi < len(marks) else None
         if e is not None and (m is None or e["start_ts"] >= m["start_ts"]):
-            recent.append(e)
+            item = e
             ei += 1
         else:
-            recent.append(m)
+            item = m
             mi += 1
+        key = (str(item.get("app_name") or "").lower(), item.get("kind"),
+               int(item["start_ts"]), int(item["end_ts"]))
+        if key in seen:      # 完全重复（同软件、同类型、同起止时间）只保留一条
+            continue
+        seen.add(key)
+        recent.append(item)
     data["recent"] = recent
     return data
 
@@ -206,7 +218,24 @@ C_HOVER_ROW = (246, 248, 252)
 #      卡片内上方名称、下方分类/平台或时间，右侧时长；没有悬停动效 ----
 C_ROW_BG = (255, 255, 255)           # 行卡片底色
 C_ROW_BORDER = (229, 233, 240)       # 行卡片细描边
+C_ROW_HOVER = (242, 245, 249)        # 鼠标悬停时的行卡片底色（稍微变灰，静态无动效）
 C_SEG_BG = (234, 237, 243)
+# 柔和投影：多层极低对比圆角矩形由外向内叠加，近似高斯模糊。
+# 每层直接用「与背景 C_BG 预混好的不透明颜色」绘制——卡片都画在纯色 C_BG 上，
+# 这样局部重绘面板时阴影像素被同色覆盖，不会因为半透明反复叠加而越变越深（变成深色边框）。
+SHADOW_RGB = (15, 23, 42)
+
+
+def _shadow_mix(strength: float) -> tuple[int, int, int]:
+    return tuple(int(round(bg + (fg - bg) * strength)) for bg, fg in zip(C_BG, SHADOW_RGB))
+
+
+# (向外扩散像素, 该层颜色)：最外层几乎看不见，越靠近卡片略微加深；最大加深约 5.5%（很轻）
+SOFT_SHADOW_LAYERS = tuple((spread, _shadow_mix(s)) for spread, s in (
+    (12, 0.008), (10, 0.016), (8, 0.024), (6, 0.032), (4, 0.042), (2, 0.055),
+))
+SOFT_SHADOW_DY = 2.0
+SCROLL_STEP_ROWS = 1
 C_SEG_BORDER = (214, 219, 228)
 CAT_RGB = {k: _rgb(v) for k, v in _report.CAT_COLORS.items()}
 
@@ -388,6 +417,18 @@ if IS_WINDOWS:
     user32.GetDpiForSystem.restype = wt.UINT
     user32.SetProcessDPIAware.argtypes = []
     user32.SetProcessDPIAware.restype = wt.BOOL
+    user32.ScreenToClient.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+    user32.ScreenToClient.restype = wt.BOOL
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+    user32.GetCursorPos.restype = wt.BOOL
+    user32.TrackMouseEvent.argtypes = [ctypes.c_void_p]
+    user32.TrackMouseEvent.restype = wt.BOOL
+
+    class TRACKMOUSEEVENT(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("dwFlags", wt.DWORD),
+                    ("hwndTrack", wt.HWND), ("dwHoverTime", wt.DWORD)]
+
+    TME_LEAVE = 0x00000002
 
     gdi32.SelectObject.argtypes = [wt.HDC, wt.HANDLE]
     gdi32.SelectObject.restype = wt.HANDLE
@@ -435,7 +476,11 @@ if IS_WINDOWS:
     WM_DPICHANGED = 0x02E0
     WM_TIMER = 0x0113
     WM_MOUSEMOVE = 0x0200
+    WM_LBUTTONDOWN = 0x0201
     WM_LBUTTONUP = 0x0202
+    WM_RBUTTONUP = 0x0205
+    WM_MOUSEWHEEL = 0x020A
+    WM_MOUSELEAVE = 0x02A3
     WM_CLOSE = 0x0010
     WM_DESTROY = 0x0002
     DT_LEFT, DT_CENTER, DT_RIGHT = 0, 1, 2
@@ -540,6 +585,20 @@ if IS_WINDOWS:
             self._hit_buttons: list = []
             self._tab_rects: list = []
             self._hover_action: str | None = None
+            # 清单卡片（软件排行 / 游戏排行 / 最近记录）：悬停灰底、右键重命名、滚动
+            self._hit_rows: dict = {"apps": [], "games": [], "recent": []}   # 面板 -> [(x,y,w,h,idx,item)]
+            self._hit_scrollbars: dict = {}   # 面板 -> 滚动条滑块 / 轨道信息
+            self._scroll: dict = {"apps": 0, "games": 0, "recent": 0}   # 面板 -> 已滚动行数
+            self._wheel_acc: dict = {"apps": 0, "games": 0, "recent": 0}   # 面板 -> 滚轮增量余数
+            self._scroll_info: dict = {}      # 面板 -> {total, fit, max}
+            self._row_hover: tuple | None = None   # (面板, 行索引) 鼠标悬停的卡片
+            self._dragging_scroll: tuple | None = None   # (面板, 抓取偏移)
+            self._tracking_mouse = False
+            self._custom_tags: list[dict] = []   # 用户新建的标签（来自数据库 meta，重命名弹窗里可选）
+            self._reload_custom_tags()
+            self._cat_labels: dict[str, str] = {}
+            self._cat_colors: dict[str, str] = {}
+            self._refresh_cat_maps()
             self._timer = None
             # 离屏双缓冲（保留上一整帧）：整帧只在首次 / 尺寸 / DPI / 字体变化时重画；
             # 数据变化时只重画变化的面板并把对应区域 BitBlt 上屏，其余区域复用缓存
@@ -897,8 +956,20 @@ if IS_WINDOWS:
             if msg == WM_MOUSEMOVE:
                 self._on_mouse_move(lparam)
                 return 0
+            if msg == WM_MOUSELEAVE:
+                self._on_mouse_leave()
+                return 0
+            if msg == WM_LBUTTONDOWN:
+                self._on_lbutton_down(lparam)
+                return 0
             if msg == WM_LBUTTONUP:
                 self._on_mouse_up(lparam)
+                return 0
+            if msg == WM_RBUTTONUP:
+                self._on_rbutton_up(lparam)
+                return 0
+            if msg == WM_MOUSEWHEEL:
+                self._on_mouse_wheel(wparam, lparam)
                 return 0
             if msg == WM_CLOSE:
                 user32.DestroyWindow(hwnd)
@@ -974,6 +1045,13 @@ if IS_WINDOWS:
             self._hit_buttons = []
             self._tab_rects = []
             self._hover_action = None
+            self._hit_rows = {"apps": [], "games": [], "recent": []}
+            self._hit_scrollbars = {}
+            self._scroll = {"apps": 0, "games": 0, "recent": 0}
+            self._scroll_info = {}
+            self._row_hover = None
+            self._dragging_scroll = None
+            self._tracking_mouse = False
             self._frame_valid = False
             self._panel_sigs = {}
             self._quick_sig = None
@@ -1000,8 +1078,58 @@ if IS_WINDOWS:
                     return "tab", key
             return None, None
 
+        def _hit_card(self, x: float, y: float):
+            """当前鼠标下的清单卡片：(面板, 行索引, item) 或 None。"""
+            for panel, rows in self._hit_rows.items():
+                for rx, ry, rw, rh, idx, item in rows:
+                    if rx <= x < rx + rw and ry <= y < ry + rh:
+                        return panel, idx, item
+            return None
+
+        def _hit_scrollbar(self, x: float, y: float):
+            for panel, info in self._hit_scrollbars.items():
+                if (info["x"] <= x < info["x"] + info["w"]
+                        and info["y"] <= y < info["y"] + info["h"]):
+                    return panel, info
+            return None
+
+        def _panel_of_point(self, x: float, y: float) -> str | None:
+            for name in ("apps", "games", "recent"):
+                r = self._layout.get(name)
+                if r and r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]:
+                    return name
+            return None
+
+        def _cursor_inside(self) -> bool:
+            if not self.hwnd:
+                return False
+            try:
+                cur = wt.POINT()
+                if not user32.GetCursorPos(ctypes.byref(cur)):
+                    return False
+                user32.ScreenToClient(self.hwnd, ctypes.byref(cur))
+                s = self._dpi_scale or 1.0
+                return (0 <= cur.x / s < self._frame_lw
+                        and 0 <= cur.y / s < self._frame_lh)
+            except Exception:  # noqa: BLE001
+                return False
+
         def _on_mouse_move(self, lparam) -> None:
             x, y = self._logical(lparam)
+            if self._dragging_scroll is not None:
+                self._drag_scroll_to(y)
+                return
+            if not self._tracking_mouse and self.hwnd and self._cursor_inside():
+                try:
+                    tme = TRACKMOUSEEVENT()
+                    tme.cbSize = ctypes.sizeof(TRACKMOUSEEVENT)
+                    tme.dwFlags = TME_LEAVE
+                    tme.hwndTrack = self.hwnd
+                    tme.dwHoverTime = 0
+                    if user32.TrackMouseEvent(ctypes.byref(tme)):
+                        self._tracking_mouse = True
+                except Exception:  # noqa: BLE001
+                    pass
             kind, val = self._hit(x, y)
             hover = val if kind == "button" else None
             if hover != self._hover_action:
@@ -1011,17 +1139,276 @@ if IS_WINDOWS:
                     self._redraw_panels(["footer"])
                 else:
                     self._invalidate()
+            card = self._hit_card(x, y)
+            hover_row = (card[0], card[1]) if card else None
+            if hover_row != self._row_hover:
+                old = self._row_hover
+                self._row_hover = hover_row
+                if self.view == "dashboard" and self._frame_valid:
+                    panels = []
+                    if old and old[0] not in panels:
+                        panels.append(old[0])
+                    if hover_row and hover_row[0] not in panels:
+                        panels.append(hover_row[0])
+                    if panels:
+                        self._redraw_panels(panels)
+                elif self.view == "dashboard":
+                    self._invalidate()
+
+        def _on_mouse_leave(self) -> None:
+            self._tracking_mouse = False
+            if self._cursor_inside():
+                return   # 光标本就在窗口内（如合成消息），不当作真正离开
+            panels = []
+            if self._hover_action is not None:
+                self._hover_action = None
+                panels.append("footer")
+            if self._row_hover is not None:
+                panels.append(self._row_hover[0])
+                self._row_hover = None
+            if panels:
+                if self.view == "dashboard" and self._frame_valid:
+                    seen = []
+                    for p in panels:
+                        if p not in seen:
+                            seen.append(p)
+                    self._redraw_panels(seen)
+                else:
+                    self._invalidate()
+
+        def _on_lbutton_down(self, lparam) -> None:
+            if self.view != "dashboard":
+                return
+            x, y = self._logical(lparam)
+            hit = self._hit_scrollbar(x, y)
+            if not hit:
+                return
+            panel, info = hit
+            if info["max"] <= 0:
+                return
+            ty = info["thumb_y"]
+            th = info["thumb_h"]
+            if ty <= y <= ty + th:
+                grab = y - ty
+            else:
+                grab = th / 2.0
+                self._set_scroll(panel, self._scroll_from_y(info, y, grab))
+            self._dragging_scroll = (panel, grab)
+
+        def _scroll_from_y(self, info: dict, y: float, grab: float) -> int:
+            track_h = info["h"]
+            th = info["thumb_h"]
+            maxs = info["max"]
+            if track_h - th <= 0 or maxs <= 0:
+                return 0
+            ratio = (y - grab - info["y"]) / (track_h - th)
+            ratio = max(0.0, min(1.0, ratio))
+            return int(round(ratio * maxs))
+
+        def _drag_scroll_to(self, y: float) -> None:
+            if not self._dragging_scroll:
+                return
+            panel, grab = self._dragging_scroll
+            info = self._hit_scrollbars.get(panel)
+            if not info:
+                return
+            self._set_scroll(panel, self._scroll_from_y(info, y, grab))
+
+        def _set_scroll(self, panel: str, value: int) -> None:
+            info = self._scroll_info.get(panel) or {}
+            maxs = int(info.get("max", 0))
+            val = max(0, min(maxs, int(value)))
+            if val == self._scroll.get(panel, 0):
+                return
+            self._scroll[panel] = val
+            self._row_hover = None
+            if self.view == "dashboard" and self._frame_valid:
+                self._redraw_panels([panel])
+
+        def _on_mouse_wheel(self, wparam, lparam) -> None:
+            if self.view != "dashboard" or not self.hwnd:
+                return
+            delta = ctypes.c_short((int(wparam) >> 16) & 0xFFFF).value
+            if not delta:
+                return
+            pt = wt.POINT(ctypes.c_short(lparam & 0xFFFF).value,
+                          ctypes.c_short((lparam >> 16) & 0xFFFF).value)
+            user32.ScreenToClient(self.hwnd, ctypes.byref(pt))
+            s = self._dpi_scale or 1.0
+            panel = self._panel_of_point(pt.x / s, pt.y / s)
+            if not panel:
+                return
+            info = self._scroll_info.get(panel) or {}
+            if int(info.get("max", 0)) <= 0:
+                return
+            # 一格滚轮（120）滚动 1 行；高精度滚轮 / 触控板的小增量先累积，攒够一格再滚，
+            # 避免细碎 delta 每个事件都推进一行导致过快
+            acc = int(self._wheel_acc.get(panel, 0)) + int(delta)
+            notches = int(acc / 120)   # 向零取整
+            self._wheel_acc[panel] = acc - notches * 120
+            if not notches:
+                return
+            steps = abs(notches) * SCROLL_STEP_ROWS
+            cur = int(self._scroll.get(panel, 0))
+            self._set_scroll(panel, cur - steps if notches > 0 else cur + steps)
 
         def _on_mouse_up(self, lparam) -> None:
+            if self._dragging_scroll is not None:
+                self._dragging_scroll = None
+                return
             x, y = self._logical(lparam)
             kind, val = self._hit(x, y)
             if kind == "tab":
                 if val != self.range_key:
                     self.range_key = val
+                    self._scroll = {"apps": 0, "games": 0, "recent": 0}
+                    self._row_hover = None
                     self.refresh()
                     self._invalidate()
             elif kind == "button":
                 self._on_button(val)
+
+        # ------------------------------------------------------------ 右键重命名
+        def _on_rbutton_up(self, lparam) -> None:
+            if self.view != "dashboard":
+                return
+            x, y = self._logical(lparam)
+            card = self._hit_card(x, y)
+            if card:
+                self._open_rename(card[0], card[2])
+
+        def _reload_custom_tags(self) -> None:
+            """从数据库重新读取用户新建的标签。"""
+            st = getattr(self, "storage", None)
+            try:
+                self._custom_tags = (st.custom_categories()
+                                     if st is not None and hasattr(st, "custom_categories") else [])
+            except Exception:  # noqa: BLE001
+                self._custom_tags = []
+
+        def _refresh_cat_maps(self) -> None:
+            self._cat_labels = _taxonomy.labels(self._custom_tags)
+            self._cat_colors = _taxonomy.colors(self._custom_tags)
+
+        def _cat_name(self, key: str) -> str:
+            key = key or "other"
+            return self._cat_labels.get(key) or CATEGORIES.get(key, key)
+
+        def _cat_rgb(self, key: str):
+            key = key or "other"
+            hexstr = self._cat_colors.get(key)
+            if hexstr:
+                try:
+                    return _rgb(hexstr)
+                except Exception:  # noqa: BLE001
+                    pass
+            return CAT_RGB.get(key, C_SUB)
+
+        def _add_custom_tag(self, name: str) -> dict | None:
+            """保存新建的标签并刷新内存里的标签列表。"""
+            st = getattr(self, "storage", None)
+            if st is None or not hasattr(st, "add_custom_category"):
+                return None
+            try:
+                info = st.add_custom_category(name)
+            except Exception:  # noqa: BLE001
+                log.exception("save custom category failed")
+                return None
+            self._reload_custom_tags()
+            self._refresh_cat_maps()
+            return info
+
+        def _open_rename(self, panel: str, item: dict) -> None:
+            proc = str(item.get("process_name") or "").strip()
+            if panel == "games":
+                current = str(item.get("name") or "").strip()
+                selected = "game"
+            elif panel == "recent":
+                current = str(item.get("app_name") or "").strip()
+                is_game = bool(item.get("game_name")) or item.get("category") == "game"
+                selected = "game" if is_game else str(item.get("category") or "other")
+            else:
+                current = str(item.get("name") or "").strip()
+                selected = str(item.get("category") or "other")
+            if not proc:
+                proc = current
+            if not proc or proc.lower() in ("来时路.exe", "laishilu.exe"):
+                return
+            self._reload_custom_tags()
+            self._refresh_cat_maps()
+            tags = _taxonomy.tag_list(self._custom_tags)
+            if selected not in {t["key"] for t in tags}:
+                tags.append({"key": selected, "name": self._cat_name(selected),
+                             "color": self._cat_colors.get(selected) or "#94a3b8", "builtin": False})
+            try:
+                res = _rename_ui.prompt_rename(self.hwnd, current or proc, tags=tags, selected=selected,
+                                               font_scale=self._fs)
+            except Exception:  # noqa: BLE001
+                log.exception("rename dialog failed")
+                return
+            if not res:
+                return
+            new_name = str(res.get("name") or "").strip()
+            tag = str(res.get("tag") or selected or "other").strip()
+            # 弹窗里新建的标签：逐个保存到数据库，再把临时 key 换成真实 key
+            temp_map: dict[str, str] = {}
+            for nt in (res.get("new_tags") or []):
+                saved = self._add_custom_tag(str(nt.get("name") or ""))
+                if saved:
+                    temp_map[str(nt.get("key") or "")] = str(saved["key"])
+            if tag in temp_map:
+                tag = temp_map[tag]
+            self._apply_rename(proc, new_name, tag, old_name=current)
+
+        def _apply_rename(self, process_name: str, new_name: str, tag: str = "other",
+                          old_name: str | None = None) -> bool:
+            """应用重命名：写入识别名单 + 回填历史记录 + 清采集缓存 + 刷新界面。
+
+            tag 是标签 key：`game` 表示识别为游戏（进游戏排行榜），其余为软件分类（内置或自定义标签 key）。
+            """
+            proc = str(process_name or "").strip()
+            title = str(new_name or "").strip()[:60]
+            if not proc or not title:
+                return False
+            tag = str(tag or "other").strip() or "other"
+            if tag != "game" and tag not in self._cat_labels and tag not in CATEGORIES:
+                tag = "other"
+            is_game = tag == "game"
+            cat = "game" if is_game else tag
+            # 同一软件可能有多个进程名（主程序 + 辅助进程，共用显示名）：
+            # 历史记录按进程名 + 旧显示名一起迁移，识别名单也给这些进程都写好，后续采集才不会再漏回旧标签
+            procs = {proc.lower()}
+            if old_name and self.storage is not None and hasattr(self.storage, "process_names_for_app"):
+                try:
+                    procs.update(self.storage.process_names_for_app(old_name))
+                except Exception:  # noqa: BLE001
+                    log.exception("list app processes failed")
+            cat_obj = getattr(self.controller, "catalog", None)
+            if cat_obj is not None and hasattr(cat_obj, "set_custom_entry"):
+                for pn in sorted(procs):
+                    try:
+                        cat_obj.set_custom_entry(pn, title, is_game, category=cat)
+                    except Exception:  # noqa: BLE001
+                        log.exception("save custom catalog entry failed: %s", pn)
+            if self.storage is not None and hasattr(self.storage, "reclassify_process"):
+                try:
+                    self.storage.reclassify_process(proc, title, is_game, category=cat,
+                                                    old_name=old_name or title)
+                except Exception:  # noqa: BLE001
+                    log.exception("reclassify process records failed")
+                    return False
+            col = getattr(self.controller, "collector", None)
+            if col is not None and hasattr(col, "invalidate_caches"):
+                try:
+                    col.invalidate_caches(old_app_name=old_name, new_app_name=title)
+                except Exception:  # noqa: BLE001
+                    log.exception("invalidate collector caches failed")
+            self._row_hover = None
+            self.refresh()
+            self._after_refresh()
+            if self.view == "dashboard" and not self._frame_valid:
+                self._invalidate()
+            return True
 
         def _on_button(self, action: str) -> None:
             try:
@@ -1335,7 +1722,14 @@ if IS_WINDOWS:
         def _card(self, dc, x, y, w, h, fill=None, border=None, radius: int = 14,
                   shadow: bool = True) -> None:
             if shadow:
-                self._fill(dc, x, y + 1, w, h, radius, (15, 23, 42, 10))
+                if _gp_ok():
+                    # 柔和阴影：外层淡、内层稍深，每层为预混好的不透明颜色（局部重绘不会叠加变黑）
+                    for spread, color in SOFT_SHADOW_LAYERS:
+                        self._fill(dc, x - spread, y - spread + SOFT_SHADOW_DY,
+                                   w + 2 * spread, h + 2 * spread,
+                                   radius + spread, color)
+                else:
+                    self._fill(dc, x, y + 1, w, h, radius, SOFT_SHADOW_LAYERS[-1][1])
             self._fill(dc, x, y, w, h, radius, fill or C_CARD, border or C_BORDER)
 
         def _card_title(self, dc, x, y, w, title: str, sub: str = "") -> None:
@@ -1363,6 +1757,8 @@ if IS_WINDOWS:
 
         # ------------------------------------------------------------ 整体绘制
         def _draw(self, dc, w: float, h: float) -> None:
+            self._hit_rows = {"apps": [], "games": [], "recent": []}
+            self._hit_scrollbars = {}
             if self.view == "settings":
                 self._draw_settings(dc, w, h)
                 return
@@ -1497,9 +1893,34 @@ if IS_WINDOWS:
 
         # ------------------------------------------------------------ 清单行（排行榜 / 最近记录）
 
-        def _row_card(self, dc, x: float, y: float, w: float, h: float) -> None:
-            """清单行小卡片：白底 + 细描边 + 圆角，每一行独立成卡，行间留白分隔。"""
-            self._fill(dc, x, y, w, h, 10, C_ROW_BG, C_ROW_BORDER)
+        def _row_card(self, dc, x: float, y: float, w: float, h: float, hovered: bool = False) -> None:
+            """清单行小卡片：白底 + 细描边 + 圆角；鼠标悬停时只把底色稍微变灰（无动效）。"""
+            self._fill(dc, x, y, w, h, 10, C_ROW_HOVER if hovered else C_ROW_BG, C_ROW_BORDER)
+
+        def _scrollbar(self, dc, panel: str, x: float, y: float, w: float, h: float,
+                       total: int, fit: int) -> int:
+            """模块右侧滚动条（轨道 + 滑块）：列表超出可显示行数时出现，提示可滚轮上下滚动；
+            同时记录滑块矩形供鼠标拖动。返回当前滚动到的起始行。"""
+            max_scroll = max(0, int(total) - int(fit))
+            self._scroll_info[panel] = {"total": int(total), "fit": int(fit), "max": max_scroll}
+            cur = max(0, min(max_scroll, int(self._scroll.get(panel, 0))))
+            self._scroll[panel] = cur
+            if max_scroll <= 0:
+                self._hit_scrollbars.pop(panel, None)
+                return cur
+            sb_x = x + w - 8
+            top = y + RANK_ROWS_TOP
+            bottom = y + h - 10
+            track_h = max(10.0, bottom - top)
+            self._fill(dc, sb_x, top, 4, track_h, 2, C_TRACK)
+            thumb_h = max(24.0, track_h * max(1, fit) / max(1, total))
+            thumb_y = top + (track_h - thumb_h) * (cur / max_scroll if max_scroll else 0.0)
+            self._fill(dc, sb_x, thumb_y, 4, thumb_h, 2, (203, 213, 225))
+            self._hit_scrollbars[panel] = {
+                "x": sb_x - 4, "y": top, "w": 12, "h": track_h,
+                "thumb_y": thumb_y, "thumb_h": thumb_h, "max": max_scroll,
+            }
+            return cur
 
         def _row_geom(self, x: float, w: float) -> dict:
             """排行榜行卡片内各元素横向位置：卡片 / 图标 / 两行文字 / 右侧两行（使用 / 开启）。"""
@@ -1521,31 +1942,40 @@ if IS_WINDOWS:
             if sub:
                 self._text(dc, x, top + 22, w, 19, sub, 10, 400, C_SUB)
 
-        def _rank_rows(self, dc, rect, items: list, empty_text: str, value_key, open_key,
+        def _rank_rows(self, dc, panel: str, rect, items: list, empty_text: str, value_key, open_key,
                        sub_of, title: str = "", sub: str = "") -> None:
             """排行榜：每行一张独立的白色小卡片 —— 左侧软件真实图标，中间两行文字（名称 + 分类 / 平台），
-            右侧两行（使用时长 + 开启时长：使用 = 前台未空闲；开启 = 使用 + 挂机 + 后台）；没有悬停动效。"""
+            右侧两行（使用时长 + 开启时长：使用 = 前台未空闲；开启 = 使用 + 挂机 + 后台）。
+            列表最多 TOP_APPS 条；显示不下时右侧出现滚动条，可用滚轮或拖动滑块查看。"""
             x, y, w, h = rect
             self._card(dc, x, y, w, h)
-            rows_fit = max(1, int((h - RANK_ROWS_TOP - 6 + RANK_ROW_GAP) // (RANK_ROW_H + RANK_ROW_GAP)))
-            rows = items[:min(TOP_APPS, rows_fit)]
-            self._card_title(dc, x, y, w, title, sub.format(n=len(rows)) if rows else sub.split(" · ")[0])
+            step = RANK_ROW_H + RANK_ROW_GAP
+            content_h = h - RANK_ROWS_TOP - 10
+            rows_fit = max(1, int((content_h + RANK_ROW_GAP) // step))
+            total = len(items)
+            scroll = self._scrollbar(dc, panel, x, y, w, h, total, rows_fit)
+            rows = items[scroll:scroll + rows_fit]
+            self._hit_rows[panel] = []
+            self._card_title(dc, x, y, w, title,
+                             sub.format(n=min(TOP_APPS, total)) if items else sub.split(" · ")[0])
             if not rows:
                 self._empty(dc, x + 20, y + h / 2 - 12, w - 40, 24, empty_text)
                 return
             g = self._row_geom(x, w)
             row_y = y + RANK_ROWS_TOP
-            step = RANK_ROW_H + RANK_ROW_GAP
             for i, it in enumerate(rows):
+                idx = scroll + i
                 ry = row_y + i * step
-                self._row_card(dc, g["row_x"], ry, g["row_w"], RANK_ROW_H)
-                self._rank_icon(dc, g["icon_x"], ry, RANK_ROW_H, it, i)
+                hovered = self._row_hover == (panel, idx)
+                self._row_card(dc, g["row_x"], ry, g["row_w"], RANK_ROW_H, hovered)
+                self._rank_icon(dc, g["icon_x"], ry, RANK_ROW_H, it, idx)
                 self._row_texts(dc, g["text_x"], ry, g["text_w"],
                                 str(it.get("name", "")), sub_of(it))
                 self._text(dc, g["dur_x"], ry + 3, g["dur_w"], 23,
                            f"使用 {fmt_short(value_key(it))}", 12, 400, C_TEXT, "right")
                 self._text(dc, g["dur_x"], ry + 22, g["dur_w"], 19,
                            f"开启 {fmt_short(open_key(it))}", 10, 400, C_SUB, "right")
+                self._hit_rows[panel].append((g["row_x"], ry, g["row_w"], RANK_ROW_H, idx, it))
 
         def _draw_apps(self, dc) -> None:
             apps = [{"name": a["app_name"], "category": a["category"] or "other",
@@ -1555,9 +1985,9 @@ if IS_WINDOWS:
                     for a in (self.data.get("top_apps") or [])]
 
             def sub(a):
-                return CATEGORIES.get(a["category"], a["category"])
+                return self._cat_name(a["category"])
 
-            self._rank_rows(dc, self._layout["apps"], apps, "该区间还没有软件记录",
+            self._rank_rows(dc, "apps", self._layout["apps"], apps, "该区间还没有软件记录",
                             value_key=lambda a: a["value"], open_key=lambda a: a["open_sec"],
                             sub_of=sub, title="软件使用排行", sub="不含游戏 · Top {n}")
 
@@ -1575,11 +2005,12 @@ if IS_WINDOWS:
                               "value": val,
                               "open_sec": max(int(g.get("running_sec") or 0), val)})
             games.sort(key=lambda g: (-g["value"], g["name"]))
+            games = games[:TOP_APPS]
 
             def sub(g):
                 return g["platform"]
 
-            self._rank_rows(dc, self._layout["games"], games, "该区间还没有游戏记录",
+            self._rank_rows(dc, "games", self._layout["games"], games, "该区间还没有游戏记录",
                             value_key=lambda g: g["value"], open_key=lambda g: g["open_sec"],
                             sub_of=sub, title="游戏排行榜", sub="按前台游玩时长 · Top {n}")
 
@@ -1607,7 +2038,7 @@ if IS_WINDOWS:
                     seg = max(2, int(round(avail * frac)))
                 seg = min(seg, bx + bw_all - cur)
                 if seg > 0:
-                    color = CAT_RGB.get(c["category"], C_SUB)
+                    color = self._cat_rgb(c["category"])
                     self._fill(dc, cur, by, seg, bh, min(5, seg // 2), color)
                 cur += seg + gap
             row_h = 24
@@ -1616,10 +2047,10 @@ if IS_WINDOWS:
             for i, c in enumerate(cats[:min(6, rows_fit)]):
                 ry = row_y + i * row_h
                 cat = c["category"] or "other"
-                color = CAT_RGB.get(cat, C_SUB)
+                color = self._cat_rgb(cat)
                 pct = c["active_sec"] / total * 100
                 self._fill(dc, x + 20, ry + 7, 10, 10, 3, color)
-                self._text(dc, x + 36, ry, 104, row_h, CATEGORIES.get(cat, cat), 12, 500, C_BODY,
+                self._text(dc, x + 36, ry, 104, row_h, self._cat_name(cat), 12, 500, C_BODY,
                            ellipsis=False)
                 self._text(dc, x + 140, ry, w - 160, row_h,
                            f"{fmt_short(c['active_sec'])} · {pct:.1f}%", 11, 400, C_SUB, "right")
@@ -1627,11 +2058,16 @@ if IS_WINDOWS:
         def _draw_recent(self, dc) -> None:
             x, y, w, h = self._layout["recent"]
             self._card(dc, x, y, w, h)
-            rows_fit = max(1, int((h - RECENT_ROWS_TOP - 6 + RECENT_ROW_GAP)
-                                  // (RECENT_ROW_H + RECENT_ROW_GAP)))
-            rows = (self.data.get("recent") or [])[:min(RECENT_LIMIT, rows_fit)]
+            step = RECENT_ROW_H + RECENT_ROW_GAP
+            content_h = h - RECENT_ROWS_TOP - 10
+            rows_fit = max(1, int((content_h + RECENT_ROW_GAP) // step))
+            all_rows = self.data.get("recent") or []
+            total = len(all_rows)
+            scroll = self._scrollbar(dc, "recent", x, y, w, h, total, rows_fit)
+            rows = all_rows[scroll:scroll + rows_fit]
+            self._hit_rows["recent"] = []
             self._card_title(dc, x, y, w, "最近记录",
-                             f"所选区间内最新 {len(rows)} 条" if rows else "所选区间内最新记录")
+                             f"所选区间内最新 {total} 条" if total else "所选区间内最新记录")
             if not rows:
                 self._empty(dc, x + 20, y + h / 2 - 12, w - 40, 24)
                 return
@@ -1644,15 +2080,17 @@ if IS_WINDOWS:
             dur_x = inner_r - dur_w
             text_w = max(40.0, dur_x - 12 - text_x)
             row_y = y + RECENT_ROWS_TOP
-            step = RECENT_ROW_H + RECENT_ROW_GAP
             current_id = None
             session = getattr(getattr(self.controller, "collector", None), "session", None)
             if isinstance(session, dict):
                 current_id = session.get("id")
 
             for i, ev in enumerate(rows):
+                idx = scroll + i
                 ry = row_y + i * step
-                self._row_card(dc, row_x, ry, row_w, RECENT_ROW_H)
+                hovered = self._row_hover == ("recent", idx)
+                self._row_card(dc, row_x, ry, row_w, RECENT_ROW_H, hovered)
+                self._hit_rows["recent"].append((row_x, ry, row_w, RECENT_ROW_H, idx, ev))
                 kind = ev.get("kind") or "active"
                 is_mark = kind in ("idle", "background")
                 s0 = datetime.fromtimestamp(ev["start_ts"])
@@ -1671,7 +2109,7 @@ if IS_WINDOWS:
                 icon_y = ry + (RECENT_ROW_H - RECENT_ICON) / 2.0
                 if not (bmp and self._draw_icon(dc, bmp, icon_x, icon_y, RECENT_ICON)):
                     self._dot(dc, icon_x + (RECENT_ICON - 8) / 2.0, ry + (RECENT_ROW_H - 8) / 2.0,
-                              8, CAT_RGB.get(cat, C_SUB))
+                              8, self._cat_rgb(cat))
                 self._row_texts(dc, text_x, ry, text_w, ev["app_name"], sub)
                 if is_mark:
                     # 挂机 / 后台区间：右侧打标签，表示「开着但没在用」，不计入使用时长

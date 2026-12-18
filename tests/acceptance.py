@@ -30,7 +30,7 @@ from laishilu import db, report, seed, win32  # noqa: E402
 from laishilu.app import LaishiluApp  # noqa: E402
 from laishilu.catalog import Catalog  # noqa: E402
 from laishilu.collector import Collector  # noqa: E402
-from laishilu.config import Config  # noqa: E402
+from laishilu.config import CATEGORIES, Config  # noqa: E402
 from laishilu.install import RUN_KEY, Autostart, build_command  # noqa: E402
 from laishilu.scheduler import Scheduler, final_filename, local_ts, preview_filename  # noqa: E402
 from laishilu.storage import Storage  # noqa: E402
@@ -384,6 +384,57 @@ class AcceptanceTests(unittest.TestCase):
         shown = [r["app_name"] for r in got2["recent"]]
         self.assertNotIn("noisedesktopextension.exe", shown)
         self.assertEqual({m[0] for m in marks2}, {"微信", "QQ"})
+
+        # 同一软件的多个进程（米哈游启动器：HYP.exe / HYPHelper.exe / HYSafeMode.exe）合并成一条后台区间，
+        # 不重复计时、也不能在最近记录里出现多条重名行；同时记下各进程 exe 路径（辅助进程也能取到图标）
+        # 游戏安装目录里的组件（星穹铁道的 ZFGameBrowser.exe）算游戏的一部分：前台 / 后台都不单独记录
+        env3 = make_env(game_scan_interval_sec=10, flush_interval_sec=30)
+        env3.cat._merge_entries({"HYP.exe": "米哈游启动器", "HYPHelper.exe": "米哈游启动器",
+                                 "HYSafeMode.exe": "米哈游启动器"}, source="test", persist=False)
+        env3.be.fg = win32.ForegroundInfo(
+            pid=600, process_name="explorer.exe", exe_path=r"C:\Windows\explorer.exe",
+            window_title="", class_name="Progman")
+        env3.be.procs = [
+            (600, "explorer.exe", r"C:\Windows\explorer.exe"),
+            (610, "HYP.exe", r"F:\miHoYo Launcher\1.20.1.392\HYP.exe"),
+            (611, "HYPHelper.exe", r"F:\miHoYo Launcher\1.20.1.392\HYPHelper.exe"),
+            (612, "HYSafeMode.exe", r"F:\miHoYo Launcher\1.20.1.392\HYSafeMode.exe"),
+            (620, "StarRail.exe", r"F:\Games\Star Rail Game\StarRail.exe"),
+            (621, "ZFGameBrowser.exe",
+             r"F:\Games\Star Rail Game\StarRail_Data\Plugins\x86_64\ZFGameBrowser.exe"),
+        ]
+        env3.be.visible_pids = {610, 621}
+        c0 = env3.clock.t
+        env3.col.tick(c0)
+        for i in range(1, 7):  # 30s
+            env3.clock.t = c0 + i * 5
+            env3.col.tick(env3.clock.t)
+        marks3 = rows(env3.st.conn, "SELECT app_name, process_name, kind, start_ts, end_ts "
+                                    "FROM usage_marks WHERE kind='background' ORDER BY id")
+        # 三个进程 → 一条区间，代表进程取有可见窗口的 HYP.exe
+        self.assertEqual(marks3, [("米哈游启动器", "HYP.exe", "background", c0, c0 + 30)])
+        # 游戏的辅助组件即使有可见窗口、即使切到前台也不单独记录
+        env3.be.fg = win32.ForegroundInfo(
+            pid=621, process_name="ZFGameBrowser.exe",
+            exe_path=r"F:\Games\Star Rail Game\StarRail_Data\Plugins\x86_64\ZFGameBrowser.exe",
+            window_title="", class_name="Chrome_WidgetWin_1")
+        for i in range(7, 9):  # +10s 在「前台」
+            env3.clock.t = c0 + i * 5
+            env3.col.tick(env3.clock.t)
+        env3.col.stop(env3.clock.t)
+        self.assertEqual(rows(env3.st.conn, "SELECT COUNT(*) FROM usage_events WHERE process_name='ZFGameBrowser.exe'")[0][0], 0)
+        self.assertEqual(rows(env3.st.conn, "SELECT COUNT(*) FROM usage_marks WHERE process_name='ZFGameBrowser.exe'")[0][0], 0)
+        # 启动器仍只有那一条后台区间（zf 没插进来，也没拆成多条）
+        self.assertEqual(rows(env3.st.conn, "SELECT DISTINCT app_name FROM usage_marks"), [("米哈游启动器",)])
+        # 辅助进程的 exe 路径已落库：主界面可按进程名取到图标
+        paths3 = env3.st.app_paths()
+        for nm_i in ("hyp.exe", "hyphelper.exe", "hysafemode.exe"):
+            self.assertIn(nm_i, paths3)
+        self.assertNotIn("zfgamebrowser.exe", paths3)
+        # 后台区间只计一条（30s + 切到游戏组件后的 10s = 40s，不是三个进程叠加的 120s）
+        got3 = build_dashboard_data(env3.st.conn, c0 - 3600, c0 + 3600)
+        self.assertEqual(got3["kpis"]["background_sec"], 40)
+        self.assertEqual(got3["kpis"]["active_sec"], 0)
 
     # ---------------------------------------------------------- FR-05
     def test_fr05_lock_and_sleep(self):
@@ -928,6 +979,144 @@ class AcceptanceTests(unittest.TestCase):
         self.assertLessEqual(lay_big["content_w"], 1440 + 0.01)
         self.assertGreater(lay_big["x0"], 100)
 
+        # 2.6) 名额：软件 / 游戏榜各 15，最近记录 50；完全重复的最近记录合并；重命名加入识别名单并回填历史
+        from laishilu.dashboard_ui import RECENT_LIMIT, TOP_APPS as TOP_N
+        self.assertEqual(RECENT_LIMIT, 50)
+        self.assertEqual(TOP_N, 15)
+        envd = make_env()
+        dbase = envd.clock.t - 100000
+        ev_sql = ("INSERT INTO usage_events(app_name, process_name, pid, window_title, start_ts, end_ts, "
+                  "duration_sec, idle_sec, category, game_name) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        for i in range(20):
+            app = f"App{i:02d}.exe"
+            envd.st.conn.execute(ev_sql, (app, app, 1000 + i, "", dbase + i * 100, dbase + i * 100 + 50,
+                                          50, 0, "other", None))
+        for i in range(60):
+            app = f"Recent{i:02d}.exe"
+            envd.st.conn.execute(ev_sql, (app, app, 2000 + i, "", dbase + i * 100 + 10,
+                                          dbase + i * 100 + 40, 30, 0, "other", None))
+        dup_t = envd.clock.t - 500
+        for _ in range(2):   # 完全重复：同软件、同类型、同起止时间
+            envd.st.conn.execute(ev_sql, ("DupApp.exe", "DupApp.exe", 3000, "", dup_t, dup_t + 30,
+                                          30, 0, "other", None))
+        envd.st.conn.execute(ev_sql, ("DupOther.exe", "DupOther.exe", 3001, "", dup_t, dup_t + 30,
+                                      30, 0, "other", None))
+        envd.st.conn.commit()
+        dstart, dend = range_bounds("year", envd.clock.t)
+        dd = build_dashboard_data(envd.st.conn, dstart, dend)
+        self.assertEqual(len(dd["top_apps"]), 15, "软件使用排行最多 15 条")
+        self.assertEqual(len(dd["recent"]), 50, "最近记录最多 50 条")
+        rkeys = [(r["app_name"], r["kind"], r["start_ts"], r["end_ts"]) for r in dd["recent"]]
+        self.assertEqual(len(rkeys), len(set(rkeys)), "最近记录不应含完全重复的条目")
+        self.assertEqual(sum(1 for r in dd["recent"] if r["app_name"] == "DupApp.exe"), 1)
+        self.assertEqual(sum(1 for r in dd["recent"] if r["app_name"] == "DupOther.exe"), 1)
+
+        # 重命名：星布谷地（PetitPlanet.exe）标为游戏 → 自定义识别条目 + 历史事件 / 标记回填 + 后续采集识别为游戏
+        envr = make_env()
+        p_path = r"F:\miHoYo Launcher\games\PetitPlanet Game\PetitPlanet.exe"
+        p0 = envr.clock.t - 300
+        envr.st.conn.execute(ev_sql, ("petitplanet.exe", "PetitPlanet.exe", 4321, "", p0, p0 + 40,
+                                      40, 0, "other", None))
+        envr.st.conn.execute(
+            "INSERT INTO usage_marks(app_name, process_name, pid, start_ts, end_ts, kind, category, game_name) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("petitplanet.exe", "PetitPlanet.exe", 4321, p0 + 60, p0 + 120, "background", "other", None))
+        envr.st.conn.commit()
+        envr.cat.set_custom_entry("PetitPlanet.exe", "星布谷地", True)
+        envr.st.reclassify_process("PetitPlanet.exe", "星布谷地", True)
+        r_game = envr.cat.resolve("PetitPlanet.exe", p_path)
+        self.assertEqual((r_game.app_name, r_game.category, r_game.game_name),
+                         ("星布谷地", "game", "星布谷地"))
+        self.assertTrue(r_game.track)
+        cent = envr.st.conn.execute(
+            "SELECT app_name, category, game_name, source FROM catalog_entries "
+            "WHERE process_name='petitplanet.exe'").fetchone()
+        self.assertEqual(tuple(cent), ("星布谷地", "game", "星布谷地", "user"))
+        self.assertEqual(tuple(envr.st.conn.execute(
+            "SELECT app_name, category, game_name FROM usage_events WHERE process_name='PetitPlanet.exe'").fetchone()),
+            ("星布谷地", "game", "星布谷地"))
+        self.assertEqual(tuple(envr.st.conn.execute(
+            "SELECT app_name, category, game_name FROM usage_marks WHERE process_name='PetitPlanet.exe'").fetchone()),
+            ("星布谷地", "game", "星布谷地"))
+        rstart, rend = range_bounds("year", envr.clock.t)
+        dr = build_dashboard_data(envr.st.conn, rstart, rend)
+        self.assertIn("星布谷地", [g["game_name"] for g in dr["games"]], "重命名后应进入游戏排行榜")
+        self.assertNotIn("petitplanet.exe", [a["app_name"] for a in dr["top_apps"]], "不再算作软件")
+        self.assertEqual(dr["recent"][0]["app_name"], "星布谷地")
+        # 后续前台采集直接识别为游戏并写入 game_runs
+        envr.be.fg = win32.ForegroundInfo(pid=4321, process_name="PetitPlanet.exe", exe_path=p_path,
+                                          window_title="星布谷地", class_name="UnityWndClass")
+        envr.be.procs = [(4321, "PetitPlanet.exe", p_path)]
+        envr.col.tick(envr.clock.t)
+        self.assertEqual(rows(envr.st.conn, "SELECT game_name, process_name FROM game_runs"),
+                         [("星布谷地", "PetitPlanet.exe")])
+        envr.col.stop(envr.clock.t)
+        # 重命名为软件：只改显示名与分类，历史记录回填，不进游戏榜
+        envr.st.conn.execute(ev_sql, ("mystery.exe", "Mystery.exe", 5555, "", p0, p0 + 20,
+                                      20, 0, "other", None))
+        envr.st.conn.commit()
+        envr.cat.set_custom_entry("Mystery.exe", "我的小工具", False, category="work")
+        envr.st.reclassify_process("Mystery.exe", "我的小工具", False, category="work")
+        r_app = envr.cat.resolve("Mystery.exe", r"D:\Tools\Mystery.exe")
+        self.assertEqual((r_app.app_name, r_app.category, r_app.game_name), ("我的小工具", "work", None))
+        dr2 = build_dashboard_data(envr.st.conn, rstart, rend)
+        self.assertIn("我的小工具", [a["app_name"] for a in dr2["top_apps"]])
+
+        # 分类标签：WorkBuddy 与 PS / AI 等归「生产力」(work)；重命名可新建自定义标签并保存、跨次可见
+        self.assertEqual(CATEGORIES.get("work"), "生产力")
+        r_wb = envr.cat.resolve("WorkBuddy-app.exe", r"C:\Program Files\WorkBuddy\WorkBuddy-app.exe")
+        self.assertEqual((r_wb.app_name, r_wb.category), ("WorkBuddy", "work"))
+        r_ps = envr.cat.resolve("Photoshop.exe", r"C:\Program Files\Adobe\Photoshop\Photoshop.exe")
+        r_ai = envr.cat.resolve("Illustrator.exe", r"C:\Program Files\Adobe\Illustrator\Illustrator.exe")
+        self.assertEqual((r_ps.app_name, r_ps.category), ("Adobe Photoshop", "work"))
+        self.assertEqual((r_ai.app_name, r_ai.category), ("Adobe Illustrator", "work"))
+        tag1 = envr.st.add_custom_category("设计")
+        self.assertTrue(tag1, "应能新建自定义标签")
+        self.assertEqual((tag1["key"], tag1["name"]), ("u1", "设计"))
+        self.assertTrue(str(tag1["color"]).startswith("#") and len(tag1["color"]) == 7)
+        self.assertEqual(envr.st.add_custom_category("设计")["key"], "u1", "同名标签应复用，不重复创建")
+        self.assertEqual(envr.st.add_custom_category("生产力")["key"], "work", "与内置标签同名时复用内置标签")
+        self.assertEqual(envr.st.custom_categories(), [tag1], "自定义标签应保存在数据库里")
+        u1 = tag1["key"]
+        envr.cat.set_custom_entry("Mystery.exe", "我的小工具", False, category=u1)
+        envr.st.reclassify_process("Mystery.exe", "我的小工具", False, category=u1)
+        r_app2 = envr.cat.resolve("Mystery.exe", r"D:\Tools\Mystery.exe")
+        self.assertEqual((r_app2.app_name, r_app2.category, r_app2.game_name), ("我的小工具", u1, None))
+        rep_c = report.build_report_data(envr.st.conn, rstart, rend)
+        self.assertEqual(rep_c["cat_labels"].get(u1), "设计")
+        self.assertEqual(rep_c["cat_colors"].get(u1), tag1["color"])
+        self.assertIn("设计", report.render_html(rep_c, 2026), "年度报告应显示自定义标签名称")
+        # 内置名单改了分类（办公→生产力、新增 WorkBuddy）后，历史上归在「其他」的对应记录应一次性回填
+        envr.st.create_event("WorkBuddy", "WorkBuddy-app.exe", 0, "WorkBuddy", rstart + 5, category="other")
+        envr.st.create_event("Adobe Photoshop", "Photoshop.exe", 0, "Photoshop", rstart + 6, category="other")
+        envr.st.create_event("某未知程序", "mystery2.exe", 0, "x", rstart + 7, category="other")
+        n_fill = envr.st.reclassify_builtin({"workbuddy-app.exe": "work", "photoshop.exe": "work"})
+        self.assertGreaterEqual(n_fill, 2, "内置分类回填应更新历史记录")
+        cats_after = dict(envr.st.read(lambda c: c.execute(
+            "SELECT process_name, category FROM usage_events WHERE process_name IN "
+            "('WorkBuddy-app.exe', 'Photoshop.exe', 'mystery2.exe')").fetchall()))
+        self.assertEqual(cats_after.get("WorkBuddy-app.exe"), "work")
+        self.assertEqual(cats_after.get("Photoshop.exe"), "work")
+        self.assertEqual(cats_after.get("mystery2.exe"), "other", "不在内置名单里的进程不受影响")
+        app_src = (ROOT / "laishilu" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("reclassify_builtin", app_src, "启动时应执行一次性内置分类回填")
+        self.assertIn("builtin_category_sync_v2", app_src, "回填只跑一次")
+        # 同一软件多个进程（主程序 + 辅助进程共用显示名）：只改标签 / 改名时，按进程名 + 旧显示名一起迁移历史记录
+        envr.st.create_event("米哈游启动器", "HYP.exe", 0, "miHoYo", rstart + 10, category="other")
+        envr.st.create_event("米哈游启动器", "HYPHelper.exe", 0, "miHoYo", rstart + 11, category="other")
+        envr.st.create_mark("米哈游启动器", "HYPHelper.exe", 0, rstart + 12, "background", category="other")
+        pnames = envr.st.process_names_for_app("米哈游启动器")
+        self.assertIn("hyp.exe", pnames)
+        self.assertIn("hyphelper.exe", pnames)
+        envr.st.reclassify_process("HYP.exe", "米哈游启动器", False, category="entertainment",
+                                   old_name="米哈游启动器")
+        rows_m = envr.st.read(lambda c: c.execute(
+            "SELECT 'e' AS t, process_name, category FROM usage_events WHERE app_name = '米哈游启动器' "
+            "UNION ALL SELECT 'm', process_name, category FROM usage_marks WHERE app_name = '米哈游启动器'").fetchall())
+        self.assertTrue(rows_m and all(r[2] == "entertainment" for r in rows_m),
+                        "只改标签时同一软件不同进程的历史记录都应迁移到新标签")
+        self.assertEqual({r[1] for r in rows_m}, {"HYP.exe", "HYPHelper.exe"})
+
         # 3) 主界面窗口：真实创建、切时间段、点底部按钮、关闭
         class Ctl:
             def __init__(self):
@@ -944,6 +1133,8 @@ class AcceptanceTests(unittest.TestCase):
                 self.calls.append("open_settings")
 
         ctl = Ctl()
+        ctl.catalog = env.cat
+        ctl.collector = env.col
         win = DashboardWindow(ctl, env.st, now_fn=lambda: env.clock.t)
         tid: list[int] = []
         ready = threading.Event()
@@ -1035,8 +1226,9 @@ class AcceptanceTests(unittest.TestCase):
         bx, by, bw, bh = btn["refresh"]
         u32.PostMessageW(hwnd, 0x0202, 0,
                          (int(round((by + bh / 2) * sc)) << 16) | int(round((bx + bw / 2) * sc)))
-        for _ in range(80):
-            if win.data and win.data["kpis"]["sessions"] == before_sessions + 1:
+        for _ in range(120):
+            if (win.data and win.data["kpis"]["sessions"] == before_sessions + 1
+                    and win._panel_redraws > pr0):
                 break
             time.sleep(0.05)
         self.assertEqual(win.data["kpis"]["sessions"], before_sessions + 1)
@@ -1068,6 +1260,177 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(win.data["kpis"]["sessions"], cur_sessions + 1, "切回前台应立刻刷新数据")
         self.assertTrue(win._is_foreground)
         # 恢复前台后，等窗口中任何挂起的重绘完成再继续
+        time.sleep(0.15)
+
+        # 新功能：卡片悬停灰底（无动效）、右键重命名加入识别名单、最近记录滚轮 / 拖动滚动条
+        from laishilu import dashboard_ui as ui_mod
+        u32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+        u32.ClientToScreen.restype = wt.BOOL
+        pp_t = local_ts(2026, 12, 20, 12, 0, 0)
+        env.st.conn.execute(
+            "INSERT INTO usage_events(app_name, process_name, pid, window_title, start_ts, end_ts, "
+            "duration_sec, idle_sec, category, game_name) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("petitplanet.exe", "PetitPlanet.exe", 4321, "", pp_t, pp_t + 60, 60, 0, "other", None))
+        env.st.conn.commit()
+        env.st.write_seq = int(getattr(env.st, "write_seq", 0)) + 1
+        u32.PostMessageW(hwnd, 0x0113, 1, 0)
+        for _ in range(120):
+            if win.data and any(r.get("process_name") == "PetitPlanet.exe" for r in win.data["recent"]):
+                break
+            time.sleep(0.05)
+        self.assertTrue(any(r.get("process_name") == "PetitPlanet.exe" for r in win.data["recent"]))
+        for _ in range(80):
+            row = next((r for r in win._hit_rows.get("recent", [])
+                        if r[5].get("process_name") == "PetitPlanet.exe"), None)
+            if row:
+                break
+            time.sleep(0.05)
+        self.assertTrue(row, "最近记录应生成可点击的卡片命中区域")
+        rx, ry, rw, rh = row[0], row[1], row[2], row[3]
+        pmx = int(round((rx + rw / 2) * sc))
+        pmy = int(round((ry + rh / 2) * sc))
+        pr_hover = win._panel_redraws
+        u32.PostMessageW(hwnd, 0x0200, 0, (pmy << 16) | pmx)  # WM_MOUSEMOVE 悬停到该卡片
+        for _ in range(80):
+            if win._row_hover == ("recent", row[4]) and win._panel_redraws > pr_hover:
+                break
+            time.sleep(0.05)
+        self.assertEqual(win._row_hover, ("recent", row[4]), "鼠标悬停卡片应记录悬停行（仅静态灰底）")
+        self.assertGreater(win._panel_redraws, pr_hover)
+        # 右键卡片 → 重命名弹窗选择「游戏」标签 → 写入识别名单并回填历史
+        calls: list = []
+        orig_prompt = ui_mod._rename_ui.prompt_rename
+
+        def fake_prompt(parent, initial="", tags=None, selected=None, title="", font_scale=None):
+            calls.append((initial, selected, [t.get("key") for t in (tags or [])],
+                          [t.get("name") for t in (tags or [])], font_scale))
+            return {"name": "星布谷地", "tag": "game", "new_tags": []}
+
+        ui_mod._rename_ui.prompt_rename = fake_prompt
+        try:
+            u32.PostMessageW(hwnd, 0x0205, 0, (pmy << 16) | pmx)  # WM_RBUTTONUP
+            for _ in range(120):
+                if win.data and any(g.get("game_name") == "星布谷地" for g in win.data["games"]):
+                    break
+                time.sleep(0.05)
+        finally:
+            ui_mod._rename_ui.prompt_rename = orig_prompt
+        self.assertTrue(calls, "右键卡片应打开重命名弹窗")
+        self.assertEqual(calls[0][0], "petitplanet.exe", "最近记录卡片默认按软件选项打开重命名")
+        self.assertEqual(calls[0][1], "other", "未识别软件的当前标签应是 other")
+        self.assertIn("work", calls[0][2], "重命名弹窗应列出全部内置标签")
+        self.assertIn("生产力", calls[0][3], "work 标签展示名应为「生产力」")
+        self.assertEqual(calls[0][4], win._fs, "重命名弹窗应使用主界面当前字体档位")
+        self.assertIn("星布谷地", [g["game_name"] for g in win.data["games"]], "重命名后应进入游戏排行榜")
+        self.assertNotIn("petitplanet.exe", [a["app_name"] for a in win.data["top_apps"]])
+        self.assertEqual(win.data["recent"][0]["app_name"], "星布谷地")
+        r_pp = env.cat.resolve("PetitPlanet.exe", r"F:\miHoYo Launcher\games\PetitPlanet Game\PetitPlanet.exe")
+        self.assertEqual((r_pp.app_name, r_pp.category, r_pp.game_name), ("星布谷地", "game", "星布谷地"))
+        self.assertEqual(rows(env.st.conn, "SELECT app_name, category, game_name FROM catalog_entries "
+                                         "WHERE process_name='petitplanet.exe'"),
+                         [("星布谷地", "game", "星布谷地")])
+        # 滚动条：最近记录超出可见行数时出现；滚轮滚动；滑块可拖动
+        for _ in range(80):
+            if win._scroll_info.get("recent", {}).get("max", 0) >= 1 and win._hit_scrollbars.get("recent"):
+                break
+            time.sleep(0.05)
+        self.assertGreaterEqual(win._scroll_info["recent"]["max"], 1, "最近记录应出现滚动条")
+        lr = win._layout["recent"]
+        pcx = int(round((lr[0] + lr[2] / 2) * sc))
+        pcy = int(round((lr[1] + lr[3] / 2) * sc))
+        spt = wt.POINT(pcx, pcy)
+        u32.ClientToScreen(hwnd, ctypes.byref(spt))
+        s0 = win._scroll["recent"]
+        u32.PostMessageW(hwnd, 0x020A, ((-120) & 0xFFFF) << 16,
+                         ((spt.y & 0xFFFF) << 16) | (spt.x & 0xFFFF))  # WM_MOUSEWHEEL 向下
+        for _ in range(80):
+            if win._scroll["recent"] > s0:
+                break
+            time.sleep(0.05)
+        self.assertGreater(win._scroll["recent"], s0, "滚轮应能向下滚动最近记录")
+        info = win._hit_scrollbars.get("recent")
+        self.assertTrue(info, "滚动条滑块应可命中")
+        sb_cx = int(round((info["x"] + info["w"] / 2) * sc))
+        sb_y0 = int(round((info["thumb_y"] + info["thumb_h"] / 2) * sc))
+        sb_y1 = int(round(info["y"] * sc))   # 拖到轨道最上方 → 回到顶部
+        target = 0
+        u32.PostMessageW(hwnd, 0x0201, 1, (sb_y0 << 16) | sb_cx)   # WM_LBUTTONDOWN
+        u32.PostMessageW(hwnd, 0x0200, 1, (sb_y1 << 16) | sb_cx)   # WM_MOUSEMOVE 拖动
+        u32.PostMessageW(hwnd, 0x0202, 0, (sb_y1 << 16) | sb_cx)   # WM_LBUTTONUP
+        for _ in range(80):
+            if win._scroll["recent"] == target:
+                break
+            time.sleep(0.05)
+        self.assertEqual(win._scroll["recent"], target, "拖动滚动条滑块应能回到顶部")
+        time.sleep(0.15)
+
+        # 重命名时选择 / 新建标签：新标签保存到数据库，下一次重命名能看到并预选当前标签
+        def recent_row_of(name):
+            for _ in range(80):
+                for r in win._hit_rows.get("recent", []):
+                    if r[5].get("app_name") == name:
+                        return r
+                time.sleep(0.05)
+            return None
+
+        def right_click_row(row):
+            cx = int(round((row[0] + row[2] / 2) * sc))
+            cy = int(round((row[1] + row[3] / 2) * sc))
+            u32.PostMessageW(hwnd, 0x0205, 0, (cy << 16) | cx)
+
+        tag_calls: list = []
+
+        def fake_new_tag(parent, initial="", tags=None, selected=None, title="", font_scale=None):
+            tag_calls.append((selected, [(t.get("key"), t.get("name")) for t in (tags or [])]))
+            return {"name": "星布谷地", "tag": "new:1",
+                    "new_tags": [{"key": "new:1", "name": "设计标签"}]}
+
+        ui_mod._rename_ui.prompt_rename = fake_new_tag
+        try:
+            rr = recent_row_of("星布谷地")
+            self.assertTrue(rr, "改名后的星布谷地应仍在最近记录里")
+            right_click_row(rr)
+            for _ in range(120):
+                if win._custom_tags:
+                    break
+                time.sleep(0.05)
+        finally:
+            ui_mod._rename_ui.prompt_rename = orig_prompt
+        self.assertEqual(len(win._custom_tags), 1, "新建的标签应保存到数据库并出现在内存列表")
+        custom_tag = win._custom_tags[0]
+        self.assertEqual(custom_tag["name"], "设计标签")
+        self.assertEqual(win._cat_name(custom_tag["key"]), "设计标签")
+        self.assertEqual(win._cat_rgb(custom_tag["key"]), ui_mod._rgb(custom_tag["color"]))
+        self.assertEqual(rows(env.st.conn, "SELECT app_name, category, game_name FROM catalog_entries "
+                                         "WHERE process_name='petitplanet.exe'"),
+                         [("星布谷地", custom_tag["key"], None)],
+                         "选择自定义标签后应写入识别名单并取消游戏归类")
+        self.assertNotIn("星布谷地", [g["game_name"] for g in win.data["games"]])
+        rr2 = None
+        for _ in range(120):
+            rr2 = recent_row_of("星布谷地")
+            if rr2 and rr2[5].get("category") == custom_tag["key"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(rr2[5].get("category"), custom_tag["key"])
+        # 第二次右键重命名：弹窗的标签列表里应能看到上次新建的标签，并预选当前标签
+        def fake_restore_game(parent, initial="", tags=None, selected=None, title="", font_scale=None):
+            tag_calls.append((selected, [(t.get("key"), t.get("name")) for t in (tags or [])]))
+            return {"name": "星布谷地", "tag": "game", "new_tags": []}
+
+        ui_mod._rename_ui.prompt_rename = fake_restore_game
+        try:
+            right_click_row(rr2)
+            for _ in range(120):
+                if any(g.get("game_name") == "星布谷地" for g in win.data["games"]):
+                    break
+                time.sleep(0.05)
+        finally:
+            ui_mod._rename_ui.prompt_rename = orig_prompt
+        self.assertEqual(tag_calls[1][0], custom_tag["key"], "再次重命名时应预选当前标签")
+        self.assertIn((custom_tag["key"], "设计标签"), tag_calls[1][1],
+                      "再次重命名时应能看到之前新建的标签")
+        self.assertIn("星布谷地", [g["game_name"] for g in win.data["games"]])
         time.sleep(0.15)
 
         # 拖拽缩放：缩小到最小尺寸附近 → 切到紧凑布局；恢复原尺寸 → 回到宽屏布局
@@ -1165,11 +1528,31 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("RECENT_ROW_GAP", ui_src)
         self.assertIn("_row_card(", ui_src)
         self.assertIn("_row_texts(", ui_src)
-        for gone in ("ROW_HOVER", "SH_LAYERS", "_float_pill", "_float_shadow", "_pill_shadow",
-                     "_row_rects", "_hit_row", "_hover_row", "_row_anim", "TIMER_ANIM",
-                     "WM_MOUSELEAVE", "TrackMouseEvent", "C_ROW_DIVIDER", "C_FLOAT_SHADOW",
-                     "_mix(", "make_pill_shadow", "draw_bitmap_alpha"):
+        for gone in ("SH_LAYERS", "_float_pill", "_float_shadow", "_pill_shadow",
+                     "_row_rects", "_hover_row", "_row_anim", "TIMER_ANIM",
+                     "C_ROW_DIVIDER", "C_FLOAT_SHADOW",
+                     "def _mix(", "make_pill_shadow", "draw_bitmap_alpha"):
             self.assertNotIn(gone, ui_src, f"悬停动效残留：{gone}")
+        # 静态悬停（仅背景略灰，无动效）、滚动、右键重命名、柔和阴影
+        self.assertIn("C_ROW_HOVER", ui_src)
+        self.assertIn("_row_hover", ui_src)
+        self.assertIn("WM_MOUSEWHEEL", ui_src)
+        self.assertIn("_scrollbar", ui_src)
+        self.assertIn("_apply_rename", ui_src)
+        self.assertIn("SOFT_SHADOW_LAYERS", ui_src)
+        self.assertTrue((ROOT / "laishilu" / "rename_ui.py").is_file(), "缺少重命名弹窗模块")
+        self.assertTrue((ROOT / "laishilu" / "taxonomy.py").is_file(), "缺少分类 / 自定义标签模块")
+        self.assertIn("_custom_tags", ui_src)
+        self.assertIn("_cat_name(", ui_src)
+        self.assertIn("prompt_rename", ui_src)
+        ren_src = (ROOT / "laishilu" / "rename_ui.py").read_text(encoding="utf-8")
+        for token in ("＋ 新建标签", "新建标签", "C_ACCENT", "WM_CTLCOLOREDIT", "new_tags"):
+            self.assertIn(token, ren_src, f"重命名弹窗缺少卡片风格 / 标签选择实现：{token}")
+        tax_src = (ROOT / "laishilu" / "taxonomy.py").read_text(encoding="utf-8")
+        self.assertIn("custom_categories", tax_src)
+        # 柔和阴影：预混不透明颜色（不是半透明叠加），避免局部重绘时越叠越黑
+        self.assertIn("_shadow_mix", ui_src)
+        self.assertNotIn("(15, 23, 42, alpha)", ui_src)
         self.assertIn("_gp.draw_bitmap", ui_src)
         self.assertNotIn("draw_bitmap_round", ui_src)
         self.assertIn("GdipDrawImageRectI", gp_src)
@@ -1482,7 +1865,7 @@ FR_META = {
     "test_fr01_autostart": ("FR-01", "开机自启：HKCU Run，pythonw 无窗口，无需管理员"),
     "test_fr02_timesync": ("FR-02", "联网校时：NTP 优先 → HTTPS 兜底 → 本机时钟回退"),
     "test_fr03_foreground_polling": ("FR-03", "前台窗口采集：切窗口 10 秒内落库"),
-    "test_fr04_idle_not_active": ("FR-04", "空闲/后台标记：不计使用时长但记开启时长（空闲 5 分钟起标挂机区间；后台只给用过的或有可见窗口的软件标后台区间，无窗口的陌生系统组件 / 辅助进程不记；恢复后开新会话）"),
+    "test_fr04_idle_not_active": ("FR-04", "空闲/后台标记：不计使用时长但记开启时长（空闲 5 分钟起标挂机区间；后台只给用过的或有可见窗口的软件标后台区间，同一软件多个进程合并为一条，无窗口的陌生系统组件 / 辅助进程不记，游戏安装目录内的辅助组件不单独记；恢复后开新会话）"),
     "test_fr05_lock_and_sleep": ("FR-05", "锁屏/睡眠：不产生活跃时长，醒后重新开始"),
     "test_fr06_game_identification": ("FR-06", "游戏识别：前台/后台/平台/自定义映射，启动器不算游戏"),
     "test_fr07_daily_backup": ("FR-07", "每日 gzip 备份 + 恢复校验 + 14 份轮转"),

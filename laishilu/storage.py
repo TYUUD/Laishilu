@@ -15,6 +15,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import db as _db
+from . import taxonomy as _taxonomy
+from .config import CATEGORIES
 
 BACKUP_PREFIX = "usage-"
 RESET_PREFIX = "usage_reset_"
@@ -110,6 +112,14 @@ class Storage:
             rows = self.conn.execute("SELECT DISTINCT app_name FROM usage_events").fetchall()
         return {str(r["app_name"]) for r in rows if r["app_name"]}
 
+    def game_exe_paths(self) -> list[str]:
+        """历史上记录过的游戏 exe 路径（用来识别游戏安装目录，目录内的辅助组件不单独统计）。"""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT DISTINCT exe_path FROM game_runs WHERE exe_path IS NOT NULL AND exe_path != ''"
+            ).fetchall()
+        return [str(r["exe_path"]) for r in rows if r["exe_path"]]
+
     def update_event(self, event_id: int, end_ts: int, duration_sec: int, idle_sec: int = 0) -> None:
         with self._lock:
             self.conn.execute(
@@ -141,6 +151,143 @@ class Storage:
                 (int(end_ts), int(mark_id)))
             self.conn.commit()
             self._bump()
+
+    # ------------------------------------------------------------ 重命名 / 重分类（右键卡片）
+    def process_names_for_app(self, app_name: str) -> list[str]:
+        """返回历史上使用过某个显示名（app_name）的全部进程名（小写）。
+
+        同一软件可能有多个进程名（主程序 + 辅助进程），改名 / 换标签时要一起同步识别名单。
+        """
+        n = str(app_name or "").strip().lower()
+        if not n:
+            return []
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT DISTINCT lower(process_name) FROM usage_events "
+                "WHERE lower(app_name) = ? AND TRIM(COALESCE(process_name, '')) != '' "
+                "UNION SELECT DISTINCT lower(process_name) FROM usage_marks "
+                "WHERE lower(app_name) = ? AND TRIM(COALESCE(process_name, '')) != ''",
+                (n, n)).fetchall()
+        return [str(r[0]) for r in rows if r and r[0]]
+
+    def reclassify_process(self, process_name: str, new_name: str, is_game: bool,
+                           category: str = "other", old_name: str | None = None) -> int:
+        """把某个进程的显示名 / 分类改为用户指定的名字，并回填历史记录。
+
+        - 识别为游戏：usage_events / usage_marks 的 app_name、game_name 改为新名字，category='game'；
+          game_runs 里该进程的 game_name 同步改名。
+        - 识别为软件：usage_events / usage_marks 改为新名字、game_name=NULL、category 为指定分类；
+          若该进程以前作为游戏记录过，清掉 game_runs 里的旧游戏运行记录（避免仍出现在游戏榜）。
+        - old_name：改名 / 换标签前卡片上的显示名。匹配时除了进程名，还按 `lower(app_name) = old_name`
+          匹配同一软件的全部历史记录（同一软件的主程序 / 辅助进程共用显示名，只改标签不换名时也必须一起迁移）。
+        返回更新的记录行数；自身进程不允许改名。
+        """
+        proc = str(process_name or "").strip().lower()
+        name = str(new_name or "").strip()
+        if not proc or not name or proc in ("来时路.exe", "laishilu.exe"):
+            return 0
+        cat = "game" if is_game else (category or "other")
+        if not is_game and cat == "game":
+            cat = "other"
+        old = str(old_name or "").strip().lower()
+        with self._lock:
+            changed = 0
+            if old:
+                where = "(lower(process_name) = ? OR lower(app_name) = ?)"
+            else:
+                where = "lower(process_name) = ?"
+            for table in ("usage_events", "usage_marks"):
+                if is_game:
+                    sql = (f"UPDATE {table} SET app_name = ?, category = 'game', game_name = ? "
+                           f"WHERE {where}")
+                    args = (name, name, proc, old) if old else (name, name, proc)
+                else:
+                    sql = (f"UPDATE {table} SET app_name = ?, category = ?, game_name = NULL "
+                           f"WHERE {where}")
+                    args = (name, cat, proc, old) if old else (name, cat, proc)
+                cur = self.conn.execute(sql, args)
+                changed += cur.rowcount or 0
+            if is_game:
+                if old:
+                    cur = self.conn.execute(
+                        "UPDATE game_runs SET game_name = ? "
+                        "WHERE lower(process_name) = ? OR lower(game_name) = ?",
+                        (name, proc, old))
+                else:
+                    cur = self.conn.execute(
+                        "UPDATE game_runs SET game_name = ? WHERE lower(process_name) = ?",
+                        (name, proc))
+                changed += cur.rowcount or 0
+            else:
+                if old:
+                    self.conn.execute(
+                        "DELETE FROM game_runs WHERE lower(process_name) = ? OR lower(game_name) = ?",
+                        (proc, old))
+                else:
+                    self.conn.execute("DELETE FROM game_runs WHERE lower(process_name) = ?", (proc,))
+            self.conn.commit()
+            self._bump()
+            return changed
+
+    # ------------------------------------------------------------ 内置名单分类回填
+    def reclassify_builtin(self, rules: dict[str, str]) -> int:
+        """把历史上归在「其他」的内置软件记录改为最新内置分类（只改 category，不改显示名）。
+
+        rules: {进程名小写: 分类 key}。用户自定义过识别名单的进程不应出现在 rules 里。
+        只更新 category 仍为空 / 'other' 的行，已有明确分类的历史记录不受影响。
+        """
+        if not rules:
+            return 0
+        changed = 0
+        with self._lock:
+            for proc, cat in rules.items():
+                if not proc or not cat or cat == "other":
+                    continue
+                for table in ("usage_events", "usage_marks"):
+                    cur = self.conn.execute(
+                        f"UPDATE {table} SET category = ? "
+                        "WHERE lower(process_name) = ? AND COALESCE(category, 'other') = 'other'",
+                        (cat, proc))
+                    changed += cur.rowcount or 0
+            if changed:
+                self.conn.commit()
+                self._bump()
+        return changed
+
+    # ------------------------------------------------------------ 自定义标签（重命名弹窗新建）
+    def custom_categories(self) -> list[dict]:
+        """返回用户新建的标签列表：[{"key","name","color"}]。"""
+        with self._lock:
+            return _taxonomy.load_custom(self.conn)
+
+    def add_custom_category(self, name: str) -> dict | None:
+        """新建一个自定义标签并保存到 meta；已存在同名标签时直接返回已有项（幂等）。"""
+        clean = str(name or "").strip()
+        if not clean:
+            return None
+        clean = clean[: _taxonomy.MAX_TAG_NAME_LEN]
+        with self._lock:
+            for key, label in CATEGORIES.items():
+                if label == clean:
+                    return {"key": key, "name": label,
+                            "color": _taxonomy.CATEGORY_COLORS.get(key, _taxonomy.DEFAULT_TAG_COLOR)}
+            items = _taxonomy.load_custom(self.conn)
+            for item in items:
+                if item["name"] == clean:
+                    return item
+            used = set(CATEGORIES) | {c["key"] for c in items}
+            n = 1
+            while f"u{n}" in used:
+                n += 1
+            item = {
+                "key": f"u{n}",
+                "name": clean,
+                "color": _taxonomy.CUSTOM_TAG_PALETTE[len(items) % len(_taxonomy.CUSTOM_TAG_PALETTE)],
+            }
+            items.append(item)
+            _taxonomy.save_custom(self.conn, items)
+            self.conn.commit()
+            return item
 
     # ------------------------------------------------------------ game_runs
     def create_game_run(self, process_name: str, pid: int, game_name: str, platform: str,

@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __app_name__
+from . import taxonomy as _taxonomy
 from .config import CATEGORIES
 
 # 「来时路」自身的记录不进入任何统计 / 排行榜（主界面只在角落单独展示自身时长）
@@ -18,15 +19,7 @@ SELF_MATCH_SQL = (
 )
 NOT_SELF_SQL = f"AND NOT {SELF_MATCH_SQL}"
 
-CAT_COLORS = {
-    "work": "#6366f1",
-    "study": "#0ea5e9",
-    "browsing": "#14b8a6",
-    "communication": "#f59e0b",
-    "entertainment": "#ec4899",
-    "game": "#8b5cf6",
-    "other": "#94a3b8",
-}
+CAT_COLORS = _taxonomy.CATEGORY_COLORS
 WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 GAME_COLOR = "#8b5cf6"
 
@@ -66,6 +59,9 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
     """统计 [start_ts, end_ts) 区间内的所有指标（按 start_ts 归属）。"""
     rng = (int(start_ts), int(end_ts))
     where = "WHERE start_ts >= ? AND start_ts < ?"
+    _custom = _taxonomy.load_custom(conn)
+    cat_labels = _taxonomy.labels(_custom)
+    cat_colors = _taxonomy.colors(_custom)
 
     # 挂机 / 后台标记区间（usage_marks）：只算「开启时长」，不算使用（活跃）时长
     mark_rows = conn.execute(
@@ -222,6 +218,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         "monthly": monthly, "hourly": hourly, "weekday": weekday,
         "games": games, "unknown": unknown,
         "self_usage": self_usage(conn, start_ts, end_ts),
+        "cat_labels": cat_labels, "cat_colors": cat_colors,
     }
 
 
@@ -267,7 +264,10 @@ def _bar_chart_svg(values, labels, width=920, height=240, color="#6366f1",
     return "".join(out)
 
 
-def _donut_svg(categories: list[dict], total: int) -> str:
+def _donut_svg(categories: list[dict], total: int, colors: dict | None = None,
+               labels: dict | None = None) -> str:
+    colors = colors or CAT_COLORS
+    labels = labels or CATEGORIES
     r, cx, cy, sw = 62.0, 90.0, 90.0, 26.0
     circ = 2 * math.pi * r
     out = ['<svg viewBox="0 0 180 180" class="donut" role="img">',
@@ -277,8 +277,8 @@ def _donut_svg(categories: list[dict], total: int) -> str:
         if total <= 0 or c["active_sec"] <= 0:
             continue
         length = circ * c["active_sec"] / total
-        color = CAT_COLORS.get(c["category"], "#94a3b8")
-        name = CATEGORIES.get(c["category"], c["category"])
+        color = colors.get(c["category"], "#94a3b8")
+        name = labels.get(c["category"], c["category"])
         out.append(
             f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{color}" stroke-width="{sw}" '
             f'stroke-dasharray="{length:.2f} {circ - length:.2f}" stroke-dashoffset="{-offset:.2f}" '
@@ -404,11 +404,13 @@ def render_html(data: dict, year: int, label: str = "", generated_ts: int | None
     parts.append('<div class="section grid2">')
     parts.append('<div class="card"><h2>时间花在哪一类</h2>')
     if data["categories"] and total > 0:
-        parts.append('<div class="donut-wrap">' + _donut_svg(data["categories"], total) + '<div class="legend">')
+        _labels = data.get("cat_labels") or CATEGORIES
+        _colors = data.get("cat_colors") or CAT_COLORS
+        parts.append('<div class="donut-wrap">' + _donut_svg(data["categories"], total, _colors, _labels) + '<div class="legend">')
         for c in data["categories"]:
             pct = c["active_sec"] / total * 100 if total else 0
-            color = CAT_COLORS.get(c["category"], "#94a3b8")
-            name = CATEGORIES.get(c["category"], c["category"])
+            color = _colors.get(c["category"], "#94a3b8")
+            name = _labels.get(c["category"], c["category"])
             parts.append(f'<div class="legend-row"><span class="dot" style="background:{color}"></span>'
                          f'<span class="name">{esc(name)}</span><span class="val">{esc(fmt_duration(c["active_sec"]))} · {pct:.1f}%</span></div>')
         parts.append('</div></div>')
@@ -440,7 +442,7 @@ def render_html(data: dict, year: int, label: str = "", generated_ts: int | None
         for i, a in enumerate(data["top_apps"], 1):
             rank_cls = "rank top" if i <= 3 else "rank"
             pct = a["active_sec"] / total * 100 if total else 0
-            cat_name = CATEGORIES.get(a["category"], a["category"])
+            cat_name = (data.get("cat_labels") or CATEGORIES).get(a["category"], a["category"])
             open_sec = int(a.get("open_sec", a["active_sec"]) or 0)
             parts.append(
                 f'<tr><td><span class="{rank_cls}">{i}</span></td>'

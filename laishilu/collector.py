@@ -11,8 +11,11 @@
 挂机 / 后台区间记在 usage_marks（kind: idle / background），只算开启，不算使用：
   - idle       : 前台软件因空闲或锁屏而没在用，但软件仍开着
   - background : 软件进程仍在运行，但当前不是前台在用的软件（每 10 秒扫描一次进程，包含常驻托盘软件）
+                 同一软件的多个进程（如启动器的 HYP.exe / HYPHelper.exe）合并成一条区间，不会重复计时。
                  只给「用户认得」的软件记：曾经进过前台的软件（usage_events 里有记录），或当前有可见窗口的软件；
-                 驱动服务 / 系统组件 / 后台辅助进程（如 storedesktopextension.exe、win32-x64.exe、crashpad_handler.exe）不记。
+                 驱动服务 / 系统组件 / 后台辅助进程（如 storedesktopextension.exe、win32-x64.exe、crashpad_handler.exe）不记；
+                 装在已知游戏安装目录里的组件（内嵌浏览器 / 反作弊 / 崩溃上报等，如星穹铁道的 ZFGameBrowser.exe）
+                 算游戏的一部分，前台和后台都不单独记录。
   游戏的后台运行继续由 game_runs 记录（running_sec / foreground_sec），不再重复写标记。
 
 落库时机：
@@ -25,6 +28,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 
 from . import __app_name__, win32
 from .catalog import Resolved
@@ -82,9 +86,10 @@ class Collector:
         self._path_seen: dict[str, str] = {}   # 进程名 -> 已落库的 exe 路径（主界面取图标用）
         # 挂机 / 后台区间标记（只算开启时长，不算使用时长）
         self._idle_mark: dict | None = None
-        self._bg_marks: dict[str, dict] = {}   # 进程名(小写) -> 后台标记区间
+        self._bg_marks: dict[str, dict] = {}   # 应用名(小写) -> 后台标记区间（同一软件多个进程合并为一条）
         self._proc_resolve: dict[tuple[str, str], object | None] = {}  # (进程名, 路径) -> Resolved / None
         self._known_apps: set[str] | None = None   # 进过前台的软件名（懒加载；后台区间只给这些软件记）
+        self._game_dirs: set[str] | None = None    # 已知游戏安装目录（小写、以 \ 结尾；目录内的组件不单独统计）
 
     # ------------------------------------------------------------ 状态查询
     @property
@@ -94,6 +99,21 @@ class Collector:
     @property
     def is_locked(self) -> bool:
         return self._locked
+
+    def invalidate_caches(self, old_app_name: str | None = None, new_app_name: str | None = None) -> None:
+        """识别名单被用户改名后调用：清掉进程解析缓存，并结束改名软件可能残留的旧后台区间。"""
+        with self._lock:
+            self._proc_resolve.clear()
+            if self._known_apps is not None and new_app_name:
+                self._known_apps.add(str(new_app_name))
+            try:
+                now = int(self.clock.now())
+            except Exception:  # noqa: BLE001
+                now = int(time.time())
+            if old_app_name:
+                self._close_bg_mark(str(old_app_name), now)
+            if new_app_name:
+                self._close_bg_mark(str(new_app_name), now)
 
     # ------------------------------------------------------------ 主循环 tick
     def tick(self, now: int | None = None) -> None:
@@ -154,21 +174,20 @@ class Collector:
             self._close_idle_mark(now)
 
             fg = self.backend.get_foreground_info()
-            # 记住「进程名 -> exe 路径」，主界面排行榜用它在本地取软件图标（仅本地保存，不上传）
-            if fg.process_name and fg.exe_path and self._path_seen.get(fg.process_name) != fg.exe_path:
-                try:
-                    self.storage.set_app_path(fg.process_name, fg.exe_path, now)
-                    self._path_seen[fg.process_name] = fg.exe_path
-                except Exception:  # noqa: BLE001
-                    log.exception("record app path failed")
             if int(fg.pid or 0) == os.getpid():
                 # 「来时路」自身：照常记录（供主界面左下角「来时路自身」时长），
                 # 但用固定身份，所有统计 / 排行榜 / 最近记录 / 报告都通过 report.NOT_SELF_SQL 整体排除
                 res = Resolved(app_name=__app_name__, category="other", track=True)
             else:
                 res = self.catalog.resolve(fg.process_name, fg.exe_path, fg.window_title, fg.class_name, fg.pid)
-            # 这个软件回到前台了：结束它的后台区间
-            self._close_bg_mark(fg.process_name, now)
+                if res.track and self._is_game_component(res, fg.process_name, fg.exe_path):
+                    # 游戏安装目录里的辅助组件（如星穹铁道的 ZFGameBrowser.exe）算游戏的一部分，不算独立软件
+                    res = Resolved(app_name=res.app_name, track=False)
+            if res.track:
+                # 记住「进程名 -> exe 路径」，主界面用它在本地取软件图标（仅本地保存，不上传）
+                self._remember_path(fg.process_name, fg.exe_path, now)
+            # 这个软件回到前台了：结束它的后台区间（按软件合并，多个进程共用一条）
+            self._close_bg_mark(res.app_name, now)
             if not res.track:
                 self._close_session(now)
                 self._active_prev = None
@@ -286,19 +305,28 @@ class Collector:
         if m is not None:
             self._close_mark(m, now)
 
-    def _close_bg_mark(self, process_name: str, now: int) -> None:
-        key = str(process_name or "").lower()
+    @staticmethod
+    def _app_key(app_name) -> str:
+        return str(app_name or "").strip().lower()
+
+    def _close_bg_key(self, key: str, now: int) -> None:
         m = self._bg_marks.pop(key, None)
         if m is not None:
             self._close_mark(m, now)
 
+    def _close_bg_mark(self, app_name: str, now: int) -> None:
+        """结束某个软件的后台区间（按软件名，同一软件的多个进程共用一条）。"""
+        if self._bg_marks:
+            self._close_bg_key(self._app_key(app_name), now)
+
     def _close_all_bg_marks(self, now: int) -> None:
         for key in list(self._bg_marks):
-            self._close_bg_mark(key, now)
+            self._close_bg_key(key, now)
 
     # ------------------------------------------------------------ 游戏运行 / 后台进程扫描
     def _open_game_run(self, now: int, pid: int, process_name: str, exe_path: str,
                        game_name: str, platform: str) -> dict:
+        self._add_game_dir(exe_path)
         run_id = self.storage.create_game_run(
             process_name=process_name, pid=int(pid), game_name=game_name,
             platform=platform, exe_path=exe_path, start_ts=now)
@@ -355,28 +383,88 @@ class Collector:
         except Exception:  # noqa: BLE001
             return set()
 
+    # ------------------------------------------------------------ 路径 / 游戏目录 / 组件判定
+    def _remember_path(self, process_name: str, exe_path: str, now: int) -> None:
+        """记住「进程名 -> exe 路径」，主界面用它在本地取软件图标（同一进程只写一次）。"""
+        if not process_name or not exe_path or self._path_seen.get(process_name) == exe_path:
+            return
+        try:
+            self.storage.set_app_path(process_name, exe_path, now)
+            self._path_seen[process_name] = exe_path
+        except Exception:  # noqa: BLE001
+            log.exception("record app path failed")
+
+    def _game_dirs_map(self) -> set[str]:
+        """已知游戏安装目录集合（首次用时从 game_runs 历史加载，之后增量加入）。"""
+        if self._game_dirs is None:
+            self._game_dirs = set()
+            try:
+                for p in self.storage.game_exe_paths():
+                    self._add_game_dir(p)
+            except Exception:  # noqa: BLE001
+                log.exception("load game dirs failed")
+        return self._game_dirs
+
+    def _add_game_dir(self, exe_path: str) -> None:
+        d = os.path.dirname(str(exe_path or "").replace("/", "\\")).rstrip("\\").lower()
+        if not d:
+            return
+        parts = [x for x in d.split("\\") if x]
+        if len(parts) < 2:   # 盘符根目录 / 过浅的目录太宽泛，不当作游戏目录
+            return
+        self._game_dirs_map().add(d + "\\")
+
+    def _in_game_dir(self, exe_path: str) -> bool:
+        low = str(exe_path or "").replace("/", "\\").lower()
+        if not low:
+            return False
+        return any(low.startswith(d) for d in self._game_dirs_map())
+
+    def _is_game_component(self, res, process_name: str, exe_path: str) -> bool:
+        """位于已知游戏安装目录内、且识别不出独立身份的进程（内嵌浏览器 / 反作弊 / 崩溃上报等）。"""
+        if getattr(res, "game_name", None):
+            return False
+        nm = str(process_name or "").lower()
+        an = str(getattr(res, "app_name", "") or "").lower()
+        if an and an not in (nm, os.path.splitext(nm)[0]):
+            return False   # 有独立身份（名单 / 版本信息里的软件名）就照常统计
+        return self._in_game_dir(exe_path)
+
+    # ------------------------------------------------------------ 后台进程扫描
     def _scan_processes(self, now: int) -> None:
-        """扫描进程：1) 游戏运行记录 game_runs；2) 所有运行中的可识别软件的后台区间（usage_marks background）。"""
+        """扫描进程：1) 游戏运行记录 game_runs；2) 运行中软件的后台区间（同一软件的多个进程合并成一条）。"""
         self._last_game_scan = now
         try:
-            procs = self.backend.list_processes()
+            raw = self.backend.list_processes()
         except Exception:  # noqa: BLE001
             return
-        alive_games: dict[int, tuple[str, str, str, str]] = {}
-        alive_apps: dict[str, tuple[str, str, str, int]] = {}   # 进程名小写 -> (进程名, 应用名, 分类, pid)
+        procs: list[tuple[int, str, str]] = []
         raw_names: set[str] = set()
-        self_pid = os.getpid()
-        for pid, name, path in procs:
-            pid_i = int(pid)
-            nm = str(name or "")
+        for item in raw:
+            try:
+                pid_i, nm, path = int(item[0]), str(item[1] or ""), str(item[2] or "")
+            except Exception:  # noqa: BLE001
+                continue
             if not nm:
                 continue
+            procs.append((pid_i, nm, path))
             raw_names.add(nm.lower())
+        self_pid = os.getpid()
+
+        # 1) 正在运行的游戏（同时把它们的安装目录加入游戏目录集合）
+        alive_games: dict[int, tuple[str, str, str, str]] = {}
+        for pid_i, nm, path in procs:
             if pid_i == self_pid:
                 continue
             g = self.catalog.resolve_game(nm, path)
             if g:
                 alive_games[pid_i] = (nm, path, g[0], g[1] or "")
+                self._add_game_dir(path)
+
+        # 2) 运行中的软件：按「应用名」合并，同一软件的多个进程（如 HYP.exe / HYPHelper.exe）只算一个
+        alive_apps: dict[str, dict] = {}   # 应用名(小写) -> {"app_name", "category", "procs": {进程名(小写): (进程名, 路径, [pid...])}}
+        for pid_i, nm, path in procs:
+            if pid_i == self_pid or pid_i in alive_games:
                 continue
             if not path:
                 # 拿不到路径的系统进程不可靠，不参与后台开启统计
@@ -384,11 +472,21 @@ class Collector:
             res = self._resolve_proc(nm, path)
             if res is None or not getattr(res, "track", False) or getattr(res, "game_name", None):
                 continue
-            pkey = nm.lower()
-            if pkey not in alive_apps:
-                alive_apps[pkey] = (nm, res.app_name, getattr(res, "category", None) or "other", pid_i)
+            if self._is_game_component(res, nm, path):
+                continue
+            ak = self._app_key(res.app_name)
+            ent = alive_apps.get(ak)
+            if ent is None:
+                ent = {"app_name": res.app_name,
+                       "category": getattr(res, "category", None) or "other", "procs": {}}
+                alive_apps[ak] = ent
+            slot = ent["procs"].get(nm.lower())
+            if slot is None:
+                ent["procs"][nm.lower()] = (nm, path, [pid_i])
+            else:
+                slot[2].append(pid_i)
 
-        # 1) 游戏运行（与之前一致）
+        # 3) 游戏运行（与之前一致）
         for pid in list(self.game_runs):
             run = self.game_runs[pid]
             info = alive_games.get(pid)
@@ -398,33 +496,51 @@ class Collector:
             if pid not in self.game_runs:
                 self._open_game_run(now, pid, name, path, game_name, platform)
 
-        # 2) 挂机区间：对应进程已经退出就收尾
+        # 4) 挂机区间：对应进程已经退出就收尾
         im = self._idle_mark
         if im is not None and str(im.get("process_name", "")).lower() not in raw_names:
             self._close_idle_mark(now)
 
-        # 3) 后台区间：进程消失就收尾
-        for pkey in list(self._bg_marks):
-            if pkey not in raw_names:
-                self._close_bg_mark(pkey, now)
+        # 5) 后台区间：软件彻底退出（没有任何进程在跑）就收尾
+        for ak in list(self._bg_marks):
+            if ak not in alive_apps:
+                self._close_bg_key(ak, now)
 
-        # 4) 仍在运行、但既不是当前前台会话、也不是挂机区间对应的软件 → 记后台开启区间
+        # 6) 仍在运行、但既不是当前前台会话、也不是挂机区间对应的软件 → 记后台开启区间（每个软件一条）
         #    只给用户认得的软件记：进过前台（用过的软件，如 QQ / 微信 / 浏览器）或当前有可见窗口；
         #    驱动服务、系统组件、后台辅助进程（从没在前台出现过、也没有窗口）一律不记
-        active_proc = str(self.session.get("process_name", "")).lower() if self.session else ""
-        idle_proc = str(im.get("process_name", "")).lower() if im is not None else ""
+        fg_app = self._app_key(self.session.get("app_name", "")) if self.session else ""
+        idle_app = self._app_key(im.get("app_name", "")) if im is not None else ""
         known = self._known_app_names()
         visible = self._visible_pids()
-        for pkey, (nm, app_name, category, pid_i) in alive_apps.items():
-            if pkey == active_proc or pkey == idle_proc:
+        for ak, ent in alive_apps.items():
+            if ak == fg_app or ak == idle_app:
+                # 前台正在用 / 前台挂机：属于使用或挂机区间，不是后台
+                if ak in self._bg_marks:
+                    self._close_bg_key(ak, now)
                 continue
-            if pkey in self._bg_marks:
+            procs_map = ent["procs"]
+            if ent["app_name"] not in known and not any(
+                    pid in visible for _nm, _p, pids in procs_map.values() for pid in pids):
                 continue
-            if not self._can_mark(app_name, nm, None):
+            # 记下这个软件各进程的 exe 路径（主界面最近记录 / 排行榜按进程名取图标，辅助进程也能找到）
+            for nm_i, path_i, _pids in procs_map.values():
+                self._remember_path(nm_i, path_i, now)
+            if ak in self._bg_marks:
                 continue
-            if app_name not in known and pid_i not in visible:
+            # 代表进程：优先有可见窗口的那个（名称 / 图标更贴近用户看到的程序）
+            rep = None
+            for nm_i, _p, pids in procs_map.values():
+                if any(pid in visible for pid in pids):
+                    rep = (nm_i, pids[0])
+                    break
+            if rep is None:
+                nm_i, _p, pids = sorted(procs_map.values(), key=lambda v: str(v[0]).lower())[0]
+                rep = (nm_i, pids[0])
+            if not self._can_mark(ent["app_name"], rep[0], None):
                 continue
-            self._bg_marks[pkey] = self._open_mark("background", now, app_name, nm, pid_i, category)
+            self._bg_marks[ak] = self._open_mark("background", now, ent["app_name"],
+                                                 rep[0], rep[1], ent["category"])
 
     # ------------------------------------------------------------ flush / pause / stop
     def _maybe_flush(self, now: int) -> None:

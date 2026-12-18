@@ -16,7 +16,7 @@ APP_NAME = "Laishilu"
 
 # 分类：key 入库，value 用于报告展示
 CATEGORIES = {
-    "work": "办公",
+    "work": "生产力",
     "study": "学习",
     "browsing": "浏览",
     "communication": "通讯",

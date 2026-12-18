@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import __version__
 from . import win32
+from . import catalog as _catalog
 from .catalog import Catalog
 from .collector import Collector
 from .config import Config
@@ -73,6 +74,24 @@ class LaishiluApp:
         self._dashboard = None
         if self.storage.get_meta("paused") == "1":
             self.collector.paused = True
+        self._migrate_builtin_categories()
+
+    def _migrate_builtin_categories(self) -> None:
+        """一次性回填：内置名单改名 / 改分类后（如「办公」→「生产力」、新增 WorkBuddy），
+        把历史上仍记为「其他」的对应软件记录归到新分类，避免排行榜与分类占比对不上。
+        用户手动重命名过的进程（catalog_entries）不动；只跑一次，结果记在 meta。"""
+        flag = "builtin_category_sync_v2"
+        try:
+            if self.storage.get_meta(flag) == "1":
+                return
+            rules = {proc.lower(): cat for proc, (_name, cat) in _catalog.BUILTIN_APPS.items()
+                     if cat and cat != "other" and proc.lower() not in self.catalog.entries}
+            changed = self.storage.reclassify_builtin(rules)
+            self.storage.set_meta(flag, "1")
+            if changed:
+                log.info("内置名单分类回填：%d 条历史记录", changed)
+        except Exception:  # noqa: BLE001
+            log.exception("内置分类回填失败")
 
     # ------------------------------------------------------------ 控制
     @property

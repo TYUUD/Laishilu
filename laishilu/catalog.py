@@ -55,7 +55,9 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
     "ms-teams.exe": ("Microsoft Teams", "communication"),
     "teams.exe": ("Microsoft Teams", "communication"),
     "zoom.exe": ("Zoom", "communication"),
-    # 办公 / 开发
+    # 办公 / 开发 / 生产力
+    "workbuddy-app.exe": ("WorkBuddy", "work"),
+    "workbuddy.exe": ("WorkBuddy", "work"),
     "code.exe": ("Visual Studio Code", "work"),
     "winword.exe": ("Microsoft Word", "work"),
     "excel.exe": ("Microsoft Excel", "work"),
@@ -577,6 +579,28 @@ class Catalog:
 
         desc = self._display_from_version(exe_path)
         return Resolved(app_name=desc or p, category="other", track=True)
+
+    # ------------------------------------------------------------ 用户自定义识别（右键重命名）
+    def set_custom_entry(self, process_name: str, name: str, is_game: bool,
+                         category: str = "other", platform: str | None = None) -> int:
+        """把用户重命名的进程写入识别名单（内存 + catalog_entries 表，source='user'）。
+
+        is_game=True 时作为游戏识别（resolve_game 返回新游戏名），否则作为软件显示新名字。
+        立即对后续采集生效；历史记录由 Storage.reclassify_process 回填。
+        """
+        proc = str(process_name or "").strip().lower()
+        title = str(name or "").strip()
+        if not proc or not title:
+            return 0
+        cat = "game" if is_game else (category or "other")
+        if not is_game and cat == "game":
+            cat = "other"
+        entry = {
+            "app_name": title, "category": cat,
+            "game_name": title if is_game else None,
+            "platform": (platform or ("独立" if is_game else None)),
+        }
+        return self._merge_entries({proc: entry}, source="user", persist=True)
 
     # ------------------------------------------------------------ 在线同步
     def unknown_processes(self, conn: sqlite3.Connection) -> list[str]:
