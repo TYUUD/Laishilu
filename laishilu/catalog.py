@@ -199,6 +199,23 @@ LAUNCHER_PROCESSES = {
     "upc.exe", "eadesktop.exe", "origin.exe",
 }
 
+# 通用进程名：大量互不相关的软件/游戏都会用（如米哈游启动器、各类游戏启动器都叫 launcher.exe）。
+# 用户自定义重命名时不能按进程名全局生效，必须限定到具体 exe 路径，否则同名进程互相误伤。
+GENERIC_PROCESS_NAMES = {
+    "launcher.exe", "game.exe", "start.exe", "play.exe", "boot.exe",
+    "main.exe", "app.exe", "client.exe", "run.exe",
+    "setup.exe", "uninstall.exe", "update.exe", "helper.exe", "service.exe",
+    "electron.exe", "crashhandler.exe", "crashreport.exe", "unins000.exe",
+}
+
+
+def is_generic_process(process_name: str) -> bool:
+    return str(process_name or "").strip().lower() in GENERIC_PROCESS_NAMES
+
+
+def _norm_exe(exe_path: str) -> str:
+    return str(exe_path or "").replace("/", chr(92)).strip().lower()
+
 
 @dataclass
 class Resolved:
@@ -307,6 +324,7 @@ class Catalog:
         self.timeout = float(config.get("catalog_timeout_sec", 10)) if config else 10.0
         self.games: dict[str, tuple[str, str | None]] = {}
         self.entries: dict[str, dict] = {}
+        self.path_entries: dict[str, dict] = {}   # 归一化 exe 路径 -> 用户自定义条目（通用进程名专用）
         self.platform_dirs: list[tuple[str, str, str]] = []
         self._ver_cache: dict[str, str] = {}
 
@@ -364,7 +382,52 @@ class Catalog:
         finally:
             if conn is not None:
                 conn.close()
+        self._load_path_entries()
         return len(self.entries)
+
+    def _load_path_entries(self) -> None:
+        """从 meta.user_path_rules 读取按 exe 路径限定的用户自定义条目。"""
+        self.path_entries = {}
+        if not self.db_path or not self.db_path.exists():
+            return
+        conn = None
+        try:
+            conn = _db.connect(self.db_path)
+            raw = _db.meta_get(conn, "user_path_rules")
+            if not raw:
+                return
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                return
+            for key, val in data.items():
+                norm = _normalize_entry(val) if isinstance(val, dict) else None
+                if norm and str(key).strip():
+                    self.path_entries[_norm_exe(key)] = norm
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def _save_path_entries(self) -> None:
+        if not self.db_path or not self.db_path.exists():
+            return
+        conn = None
+        try:
+            conn = _db.connect(self.db_path)
+            _db.meta_set(conn, "user_path_rules", json.dumps(self.path_entries, ensure_ascii=False))
+            conn.commit()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def _path_entry(self, exe_path: str) -> dict | None:
+        key = _norm_exe(exe_path)
+        if not key:
+            return None
+        return self.path_entries.get(key)
 
     def _merge_entries(self, mapping: dict, source: str | None = None, persist: bool = True,
                        conn: sqlite3.Connection | None = None) -> int:
@@ -507,6 +570,9 @@ class Catalog:
         """若进程是游戏，返回 (游戏名, 平台)；否则 None。"""
         p = (process_name or "").lower()
         low = (exe_path or "").replace("/", chr(92)).lower()
+        pe = self._path_entry(exe_path)
+        if pe and pe.get("game_name"):
+            return pe["game_name"], pe.get("platform")
         if p in LAUNCHER_PROCESSES:
             return None
         if p in self.games:
@@ -558,6 +624,11 @@ class Catalog:
         if any(x and x in low_path for x in self.extra_exclude_contains):
             return Resolved(app_name=p, track=False)
 
+        pe = self._path_entry(exe_path)
+        if pe:
+            return Resolved(app_name=pe["app_name"], category=pe.get("category") or "other",
+                            game_name=pe.get("game_name"), platform=pe.get("platform"), track=True)
+
         g = self.resolve_game(p, exe_path)
         if g:
             return Resolved(app_name=g[0], category="game", game_name=g[0], platform=g[1], track=True)
@@ -582,11 +653,16 @@ class Catalog:
 
     # ------------------------------------------------------------ 用户自定义识别（右键重命名）
     def set_custom_entry(self, process_name: str, name: str, is_game: bool,
-                         category: str = "other", platform: str | None = None) -> int:
+                         category: str = "other", platform: str | None = None,
+                         exe_path: str = "") -> int:
         """把用户重命名的进程写入识别名单（内存 + catalog_entries 表，source='user'）。
 
         is_game=True 时作为游戏识别（resolve_game 返回新游戏名），否则作为软件显示新名字。
         立即对后续采集生效；历史记录由 Storage.reclassify_process 回填。
+
+        通用进程名（launcher.exe / game.exe 等，很多不相关的程序同名）不写全局进程名映射，
+        只按 exe 完整路径生效（存 meta.user_path_rules）；未提供 exe_path 时拒绝写入，
+        避免把同名进程一并误认。写入路径规则时会清掉该进程名遗留的全局自定义条目。
         """
         proc = str(process_name or "").strip().lower()
         title = str(name or "").strip()
@@ -600,6 +676,27 @@ class Catalog:
             "game_name": title if is_game else None,
             "platform": (platform or ("独立" if is_game else None)),
         }
+        if is_generic_process(proc):
+            key = _norm_exe(exe_path)
+            if not key:
+                return 0
+            self.path_entries[key] = entry
+            self._save_path_entries()
+            self.entries.pop(proc, None)
+            if self.db_path and self.db_path.exists():
+                conn = None
+                try:
+                    conn = _db.connect(self.db_path)
+                    conn.execute(
+                        "DELETE FROM catalog_entries WHERE lower(process_name) = ? AND source = 'user'",
+                        (proc,))
+                    conn.commit()
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    if conn is not None:
+                        conn.close()
+            return 1
         return self._merge_entries({proc: entry}, source="user", persist=True)
 
     # ------------------------------------------------------------ 在线同步

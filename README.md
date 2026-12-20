@@ -7,7 +7,7 @@
 <p align="center">记录你走过的每一步 —— Windows 电脑使用习惯记录与年度总结</p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.4.4-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.4.5-2c5364">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -18,9 +18,9 @@
 
 > **关于本项目 / About this project**
 >
-> **中文**：这是「来时路」的当前版本 v0.4.4（首个公开版本 v0.1.0 已冻结存档）。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
+> **中文**：这是「来时路」的当前版本 v0.4.5（首个公开版本 v0.1.0 已冻结存档）。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
 >
-> **English**: This is the current release (v0.4.4) of Laishilu (v0.1.0 was the first public release and stays archived). The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **English**: This is the current release (v0.4.5) of Laishilu (v0.1.0 was the first public release and stays archived). The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 
 > 自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。设置里可以查看数据位置、更改存档位置、一键重置并开一份新存档。
 
@@ -41,7 +41,7 @@
 
 ### 方式一：直接用打包好的 exe（推荐）
 
-1. 下载 Release 里的 `Laishilu-v0.4.4-win64.zip` 并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
+1. 下载 Release 里的 `Laishilu-v0.4.5-win64.zip` 并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
 2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口，启动后直接打开**软件内主界面**，看到已经记录的数据；
 3. **首次运行会弹出提示**：说明「随 Windows 开机自动启动」的含义并询问是 / 否，**默认按钮是「否」（高亮）**，直接回车不会误开。选「是」才写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）；选「否」则什么都不改，下次启动不再重复询问；
 4. 之后在主界面底部「设置」或托盘右键 →「设置…」里随时可以修改（设置页在主界面同一个窗口内，右上角「← 返回主页面」，见下图）。
@@ -121,7 +121,7 @@ python -m laishilu.install
 python -m laishilu.install --status
 python -m laishilu.install --uninstall
 
-:: 跑验收（FR-01 ~ FR-17）
+:: 跑验收（FR-01 ~ FR-18）
 python tests/acceptance.py
 ```
 
@@ -226,7 +226,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 
 ## 验收
 
-`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-17，全部通过。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与主界面（含设置页）用例会真实创建窗口后立即关闭。
+`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-18，全部通过。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与主界面（含设置页）用例会真实创建窗口后立即关闭。
 
 | 编号 | 验收项 | 编号 | 验收项 |
 |---|---|---|---|
@@ -239,6 +239,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 | FR-07 | 每日自动备份与轮转 | FR-14 | 首次弹窗询问开机自启（默认「否」）+ 设置界面开关与提示 |
 | FR-15 | 主界面展示已记录数据、区间切换、按钮（刷新 / 数据目录 / 设置）与前后台刷新（后台只记录不刷新，切前台立刻刷新）、手动刷新、挂机 / 后台标记行、开启时长；可缩放自适应布局、GDI+ 矢量抗锯齿、内置思源黑体、排除自身、游戏排行榜、软件图标显示；离屏帧缓存只重绘变化面板；软件 / 游戏排行 Top 15 与最近记录 50 条的去重与滚动（滚轮 + 可拖动滑块）、卡片悬停灰底、右键重命名（卡片风格弹窗：可选内置标签或新建标签并回填历史、自定义标签持久保存）、预混不透明柔和阴影 | FR-16 | 设置页（整合在主界面窗口内）：数据位置显示与打开、存档位置可更改、重置数据（提示新存档路径并归档为只读新存档）、字体大小可调（小/中/大，默认中） |
 | FR-17 | 时间统计准确性与异常容错：游戏空闲 / 切窗口 / 锁屏 / 暂停恢复时统一结算前台时间片、`usage_events` 与 `game_runs` 口径一致、前台 + 后台 = 总运行；系统时钟前后跳变与校时偏移不增减已累计时长；空闲 / 锁屏接口失败保守处理并记日志 | | |
+| FR-18 | 自定义重命名按路径限定：`launcher.exe` / `game.exe` 等通用进程名只对具体 exe 路径生效，同名不同路径的程序互不误认（非通用名保持全局识别） | | |
 
 ## 目录结构
 
@@ -272,7 +273,7 @@ laishilu/
   app.py                    服务组装 + 命令行入口
   install.py                开机自启注册/注销（HKCU Run）
   seed.py                   示例假数据 + 整年演示数据生成器
-tests/acceptance.py         FR-01 ~ FR-17 验收脚本
+tests/acceptance.py         FR-01 ~ FR-18 验收脚本
 demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 ```
 
@@ -280,14 +281,14 @@ demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 
 ```bat
 python -m pip install pyinstaller pillow   :: 仅打包时需要
-python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.4-win64.zip
+python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.5-win64.zip
 ```
 
-`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.4），并生成 `release/SHA256SUMS.txt`。
+`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.5），并生成 `release/SHA256SUMS.txt`。
 
 ## 推到 GitHub
 
-本仓库已托管在 GitHub：[TYUUD/Laishilu](https://github.com/TYUUD/Laishilu)，发布页：[Releases](https://github.com/TYUUD/Laishilu/releases)（当前最新 `v0.4.4`；`v0.2.0` / `v0.1.0` 作为历史版本保留）。
+本仓库已托管在 GitHub：[TYUUD/Laishilu](https://github.com/TYUUD/Laishilu)，发布页：[Releases](https://github.com/TYUUD/Laishilu/releases)（当前最新 `v0.4.5`；`v0.2.0` / `v0.1.0` 作为历史版本保留）。
 
 发新版本的步骤：
 

@@ -1,4 +1,4 @@
-"""T8 验收脚本：逐条跑 FR-01 ~ FR-17。
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-18。
 
 运行：python tests/acceptance.py
 结果写入项目根目录 acceptance_report.md。
@@ -2283,6 +2283,68 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual((g3["foreground_sec"], g3["background_sec"], g3["running_sec"]), (35, 25, 60))
         self.assertEqual(g3["foreground_sec"] + g3["background_sec"], g3["running_sec"])
 
+    # ---------------------------------------------------------- FR-18
+    def test_fr18_custom_entry_path_scope(self):
+        """用户自定义重命名：通用进程名（launcher.exe 等）只按 exe 路径生效，不误伤同名程序。"""
+        env = make_env()
+        tlou = r"F:\The Last of Us™ Part I\The Last of Us Part I\launcher.exe"
+        mihoyo = r"F:\miHoYo Launcher\launcher.exe"
+        # 模拟旧版本遗留：launcher.exe 被写成全局自定义条目（所有同名程序都会被认成 TLOU）
+        conn = db.connect(env.cfg.db_path)
+        conn.execute(
+            "INSERT INTO catalog_entries(process_name, app_name, category, game_name, platform, source, updated_at) "
+            "VALUES('launcher.exe','The Last of Us™ Part I','game','The Last of Us™ Part I','独立','user',0)")
+        conn.commit()
+        conn.close()
+        cat = Catalog(env.cfg, db_path=env.cfg.db_path, scan_platforms=False)
+        self.assertEqual(cat.resolve_game("launcher.exe", mihoyo), ("The Last of Us™ Part I", "独立"))
+        self.assertTrue(catmod.is_generic_process("Launcher.exe"))
+
+        # 按路径重命名（通用名）：只对 TLOU 的 launcher.exe 生效，并清掉遗留的全局条目
+        n = cat.set_custom_entry("launcher.exe", "The Last of Us™ Part I", True, "game", exe_path=tlou)
+        self.assertEqual(n, 1)
+        self.assertEqual(cat.resolve_game("launcher.exe", tlou), ("The Last of Us™ Part I", "独立"))
+        self.assertIsNone(cat.resolve_game("launcher.exe", mihoyo), "同名不同路径的启动器不应被认成游戏")
+        self.assertEqual(cat.resolve_game("launcher.exe", tlou.replace("launcher.exe", "other.exe")), None)
+
+        # 米哈游启动器 launcher.exe 不再命中游戏映射，走版本信息显示为软件「米哈游启动器」
+        orig_ver = win32.get_file_version_strings
+        win32.get_file_version_strings = lambda p: (
+            {"FileDescription": "米哈游启动器", "ProductName": "米哈游启动器"}
+            if p.lower().endswith("launcher.exe") else {})
+        try:
+            r = cat.resolve("launcher.exe", mihoyo, "米哈游启动器", "x")
+            self.assertEqual((r.app_name, r.category, r.game_name), ("米哈游启动器", "other", None))
+            # 通用名标成软件：同样只限路径
+            self.assertEqual(cat.set_custom_entry("game.exe", "某软件", False, "work", exe_path=r"D:\Tools\game.exe"), 1)
+            r2 = cat.resolve("game.exe", r"D:\Tools\game.exe", "某软件", "x")
+            self.assertEqual((r2.app_name, r2.category), ("某软件", "work"))
+            r3 = cat.resolve("game.exe", r"D:\Other\game.exe", "game.exe", "x")
+            self.assertNotEqual(r3.app_name, "某软件", "其他路径的同名进程不应被误改名")
+        finally:
+            win32.get_file_version_strings = orig_ver
+
+        # 持久化：全局表无 launcher.exe，meta.user_path_rules 存路径规则；重开 Catalog 仍生效
+        conn = db.connect(env.cfg.db_path)
+        self.assertEqual(rows(conn, "SELECT COUNT(*) FROM catalog_entries WHERE process_name='launcher.exe'"), [(0,)])
+        rules = json.loads(db.meta_get(conn, "user_path_rules") or "{}")
+        conn.close()
+        self.assertEqual(len(rules), 2)
+        self.assertIn(tlou.lower(), rules)
+        cat2 = Catalog(env.cfg, db_path=env.cfg.db_path, scan_platforms=False)
+        self.assertEqual(cat2.resolve_game("launcher.exe", tlou), ("The Last of Us™ Part I", "独立"))
+        self.assertIsNone(cat2.resolve_game("launcher.exe", mihoyo))
+
+        # 通用名未提供 exe 路径：拒绝写入，不回落为全局映射（避免再次污染）
+        self.assertEqual(cat2.set_custom_entry("launcher.exe", "别的名字", False), 0)
+        self.assertIsNone(cat2.entries.get("launcher.exe"))
+        # 非通用进程名仍按进程名全局生效（原有行为不变）
+        self.assertEqual(cat2.set_custom_entry("tlou-i.exe", "The Last of Us™ Part I", True, "game"), 1)
+        self.assertEqual(cat2.resolve_game("tlou-i.exe", r"F:\X\tlou-i.exe"), ("The Last of Us™ Part I", "独立"))
+        # 界面重命名必须把 exe 路径传给识别库（否则通用名规则写不进去）
+        ui_src = (ROOT / "laishilu" / "dashboard_ui.py").read_text(encoding="utf-8")
+        self.assertIn("set_custom_entry(pn, title, is_game, category=cat, exe_path=exe)", ui_src)
+
 # ================================================================ 报告输出
 FR_META = {
     "test_fr01_autostart": ("FR-01", "开机自启：HKCU Run，pythonw 无窗口，无需管理员"),
@@ -2308,6 +2370,9 @@ FR_META = {
     "test_fr17_time_accounting_and_resilience": ("FR-17", "时间统计准确性与异常容错：游戏空闲/切窗口/锁屏/暂停恢复时前台时间片统一结算、"
                                                            "usage_events 与 game_runs 口径一致、前台+后台==总运行；系统时钟前后跳变与校时偏移不减少/不虚增时长；"
                                                            "空闲/锁屏 API 失败保守处理并记日志，不停止采集"),
+    "test_fr18_custom_entry_path_scope": ("FR-18", "自定义重命名按路径限定：通用进程名（launcher.exe / game.exe 等）"
+                                                         "只对具体 exe 路径生效，不写全局进程名映射、不按进程名回填历史，"
+                                                         "同名不同路径的程序互不误认；非通用进程名保持原全局识别行为"),
 }
 
 
@@ -2317,7 +2382,7 @@ def run_acceptance() -> unittest.TestResult:
     result = runner.run(suite)
     failed = {t.id().split(".")[-1] for t, _ in result.failures + result.errors}
     skipped = {t.id().split(".")[-1] for t, _ in result.skipped}
-    lines = ["# 验收结果（FR-01 ~ FR-17）", "",
+    lines = ["# 验收结果（FR-01 ~ FR-18）", "",
              f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
              f"- Python：{sys.version.split()[0]}",
              f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",

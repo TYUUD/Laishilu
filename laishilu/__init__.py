@@ -3,5 +3,5 @@
 纯 Python 标准库 + ctypes 调 Win32，无第三方运行时依赖。
 """
 
-__version__ = "0.4.4"
+__version__ = "0.4.5"
 __app_name__ = "来时路"

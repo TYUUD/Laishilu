@@ -45,6 +45,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import catalog as _catalog_mod
 from . import gdiplus as _gp
 from . import icons as _icons
 from . import rename_ui as _rename_ui
@@ -1389,13 +1390,20 @@ if IS_WINDOWS:
                 except Exception:  # noqa: BLE001
                     log.exception("list app processes failed")
             cat_obj = getattr(self.controller, "catalog", None)
+            app_paths = getattr(self, "_app_paths", None) or {}
             if cat_obj is not None and hasattr(cat_obj, "set_custom_entry"):
                 for pn in sorted(procs):
+                    # 通用进程名（launcher.exe 等）必须按 exe 路径限定，否则同名程序会互相误认
+                    exe = str(app_paths.get(pn.lower()) or "")
                     try:
-                        cat_obj.set_custom_entry(pn, title, is_game, category=cat)
+                        cat_obj.set_custom_entry(pn, title, is_game, category=cat, exe_path=exe)
                     except Exception:  # noqa: BLE001
                         log.exception("save custom catalog entry failed: %s", pn)
-            if self.storage is not None and hasattr(self.storage, "reclassify_process"):
+            # 通用进程名只按路径生效，历史事件没有 exe 路径可区分，不做按进程名的全量回填
+            # （否则会把其他同名程序的历史记录一起改掉）；非通用名沿用原回填逻辑
+            generic = str(proc or "").strip().lower() in _catalog_mod.GENERIC_PROCESS_NAMES \
+                if _catalog_mod is not None else False
+            if not generic and self.storage is not None and hasattr(self.storage, "reclassify_process"):
                 try:
                     self.storage.reclassify_process(proc, title, is_game, category=cat,
                                                     old_name=old_name or title)
