@@ -733,12 +733,15 @@ if IS_WINDOWS:
             try:
                 now = int(self.now_fn())
                 start, end = range_bounds(self.range_key, now)
-                data = self.storage.read(lambda conn: build_dashboard_data(conn, start, end))
+                # 写版本号与数据取自同一把锁内的同一时刻：若查询完、采集线程又写入一次，
+                # 版本号会大于快照版本，下一次定时 tick 仍会重查，不会把这次写入误当「已读」跳过。
+                seq, data = self.storage.read_snapshot(
+                    lambda conn: build_dashboard_data(conn, start, end))
             except Exception:  # noqa: BLE001
                 log.exception("dashboard refresh failed")
                 return
             self.now, self.start_ts, self.end_ts, self.data = now, start, end, data
-            self._quick_sig = self._quick_state(now)
+            self._quick_sig = self._quick_state(now, seq=seq)
             try:
                 paths = self.storage.app_paths() if self.storage is not None else {}
                 if self.storage is not None:
@@ -759,8 +762,9 @@ if IS_WINDOWS:
                     raw = ""
             return raw if raw in FONT_SIZE_SCALE else DEFAULT_FONT_SIZE
 
-        def _quick_state(self, now: int | None = None):
-            """廉价变化检测：写库版本 / 暂停状态 / 统计区间 / 当前小时。都没变就不必查库、不必重绘。"""
+        def _quick_state(self, now: int | None = None, seq: int | None = None):
+            """廉价变化检测：写库版本 / 暂停状态 / 统计区间 / 当前小时。都没变就不必查库、不必重绘。
+            seq 传 None 时取 storage.write_seq 的当前值；refresh() 传入与数据同一快照的版本号。"""
             if now is None:
                 try:
                     now = int(self.now_fn())
@@ -771,8 +775,9 @@ if IS_WINDOWS:
             except Exception:  # noqa: BLE001
                 bounds = (self.start_ts, self.end_ts)
             hour = datetime.fromtimestamp(int(now)).hour if self.range_key == "today" else -1
-            seq = getattr(self.storage, "write_seq", 0) if self.storage is not None else 0
-            return (seq, bool(getattr(self.controller, "is_paused", False)), bounds, hour,
+            if seq is None:
+                seq = getattr(self.storage, "write_seq", 0) if self.storage is not None else 0
+            return (int(seq), bool(getattr(self.controller, "is_paused", False)), bounds, hour,
                     self.range_key, self.view)
 
         def _panel_sigs_now(self) -> dict:

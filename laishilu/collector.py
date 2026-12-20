@@ -22,6 +22,16 @@
   - 新会话 / 新标记区间立即 INSERT（切窗口后立刻能在库里看到）
   - 每 flush_interval_sec 秒 UPDATE 一次进行中的会话 / 标记区间 / 游戏运行
   - 切换窗口、空闲、锁屏、暂停、退出时立即收尾
+
+时间基准（长稳关键）：
+  - 所有「经过了多久」由 timesync/clock 的单调时钟（Windows 上 QPC，包含睡眠时间）计算；
+    Windows 墙上时间（Unix 时间戳）只用于记录事件日期时间和报告分组。
+  - 系统时间 / NTP offset 小幅变化直接跟随；大幅跳变（向前或向后）时保持所有进行中区间
+    （会话 / 挂机 / 后台标记 / 游戏运行）已累计时长不变，只把它们的起止时间整体平移到新时间轴，
+    不触发睡眠判定、不产生负时长或重叠区间。
+  - 睡眠 / 休眠由单调时钟间隔 > gap_limit 判定，醒来后各区间截到上次 tick 并重新开始。
+  - 游戏前台时长统一由「游戏前台会话的活跃时长」结算（会话关闭 / 空闲截断 / 锁屏 / 暂停 / 退出 /
+    进程退出时结算最后一个时间片），usage_events 与 game_runs.foreground_sec 口径一致。
 """
 from __future__ import annotations
 
@@ -36,6 +46,9 @@ from .catalog import Resolved
 log = logging.getLogger("laishilu.collector")
 
 SELF_PROCESS_NAMES = ("来时路.exe", "laishilu.exe")
+# 墙上时间与单调时钟推演值相差超过该阈值才视为系统时间 / 校时跳变（覆盖整数秒取整误差，1 秒回拨也会被识别）
+CLOCK_JUMP_TOLERANCE_SEC = 0.75
+API_FAILURES_PER_WARN = 12   # 连续失败时，每 12 次最多打一条 warning，避免刷日志
 
 
 class RealBackend:
@@ -79,10 +92,16 @@ class Collector:
         self._idle = False
         self._locked = False
         self._last_tick: int | None = None
-        self._active_prev: int | None = None
-        self._fg_game_pid: int | None = None
+        self._last_tick_mono: float | None = None
+        self._last_wall_f: float | None = None
         self._last_flush = 0
         self._last_game_scan = 0
+        # 连续逻辑时钟（墙上时间 + 单调时钟推演），处理系统时间 / 校时跳变
+        self._tb_ready = False
+        self._tb_wall_f = 0.0
+        self._tb_mono: float | None = None
+        self._tb_now_f = 0.0
+        self._api_fail: dict[str, int] = {}
         self._path_seen: dict[str, str] = {}   # 进程名 -> 已落库的 exe 路径（主界面取图标用）
         # 挂机 / 后台区间标记（只算开启时长，不算使用时长）
         self._idle_mark: dict | None = None
@@ -107,7 +126,7 @@ class Collector:
             if self._known_apps is not None and new_app_name:
                 self._known_apps.add(str(new_app_name))
             try:
-                now = int(self.clock.now())
+                now = self._sync_clock(rebase=True)
             except Exception:  # noqa: BLE001
                 now = int(time.time())
             if old_app_name:
@@ -115,63 +134,235 @@ class Collector:
             if new_app_name:
                 self._close_bg_mark(str(new_app_name), now)
 
+    # ------------------------------------------------------------ 时间基准
+    def _clock_wall(self, explicit=None) -> float:
+        if explicit is not None:
+            return float(explicit)
+        fn = getattr(self.clock, "now_float", None)
+        if callable(fn):
+            return float(fn())
+        return float(self.clock.now())
+
+    def _clock_mono(self) -> float | None:
+        fn = getattr(self.clock, "monotonic", None)
+        if callable(fn):
+            try:
+                return float(fn())
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def _mono_for(self, wall_f: float, explicit) -> float | None:
+        """取单调时钟；调用方显式传入 now（测试 / 工具）且与 clock 自身墙钟不一致时，按显式时间偏移。"""
+        mono = self._clock_mono()
+        if mono is not None and explicit is not None:
+            try:
+                clock_wall = float(self.clock.now())
+            except Exception:  # noqa: BLE001
+                clock_wall = None
+            if clock_wall is not None and abs(wall_f - clock_wall) > 0.5:
+                mono += (wall_f - clock_wall)
+        return mono
+
+    @staticmethod
+    def _delta_int(dev: float) -> int:
+        return int(round(dev))
+
+    def _shift_bookkeeping(self, delta: int) -> None:
+        """时间轴平移时同步平移内部计时用的墙上时间戳（单调时钟基准不动）。"""
+        if not delta:
+            return
+        for attr in ("_last_tick", "_last_flush", "_last_game_scan"):
+            v = getattr(self, attr, None)
+            if v is not None:
+                setattr(self, attr, int(v) + int(delta))
+
+    def _rebase_open_intervals(self, delta: int, new_now: int) -> None:
+        """系统时间 / 校时大幅跳变：把所有进行中的区间平移到新时间轴，保持已累计时长不变。"""
+        if not delta:
+            return
+        new_now = int(new_now)
+
+        def _shift_span(start_ts: int) -> tuple[int, int]:
+            st = int(start_ts) + int(delta)
+            end = max(st, new_now)
+            return st, end
+
+        s = self.session
+        if s is not None:
+            st, end = _shift_span(s["start_ts"])
+            s["start_ts"] = st
+            try:
+                self.storage.rebase_event(s["id"], st, end, end - st)
+            except Exception:  # noqa: BLE001
+                log.exception("rebase active session failed")
+
+        if self._idle_mark is not None:
+            m = self._idle_mark
+            st, end = _shift_span(m["start_ts"])
+            m["start_ts"] = st
+            try:
+                self.storage.rebase_mark(m["id"], st, end)
+            except Exception:  # noqa: BLE001
+                log.exception("rebase idle mark failed")
+
+        for m in self._bg_marks.values():
+            st, end = _shift_span(m["start_ts"])
+            m["start_ts"] = st
+            try:
+                self.storage.rebase_mark(m["id"], st, end)
+            except Exception:  # noqa: BLE001
+                log.exception("rebase background mark failed")
+
+        for run in self.game_runs.values():
+            st, end = _shift_span(run["start_ts"])
+            run["start_ts"] = st
+            op = run.get("fg_open_since")
+            if op is not None:
+                op = int(op) + int(delta)
+                run["fg_open_since"] = op
+            running = end - st
+            fg = int(run.get("foreground_sec", 0))
+            if op is not None:
+                fg += max(0, new_now - op)
+            fg = max(0, min(fg, running))
+            try:
+                self.storage.rebase_game_run(run["id"], st, end, running, fg)
+            except Exception:  # noqa: BLE001
+                log.exception("rebase game run failed")
+
+    def _sync_clock(self, wall=None, mono=None, rebase: bool = True) -> int:
+        """推进连续逻辑时钟并返回当前 Unix 时间戳（秒）。
+
+        正常时跟随墙上时间（日期时间准确）；经过时长由单调时钟推演，墙上时间发生大幅跳变
+        （系统改时间 / 校时 offset 变化）时，平移进行中的区间以保持时长，并让后续记录对齐新墙钟。
+        """
+        wall_f = self._clock_wall(wall)
+        if mono is None:
+            mono = self._mono_for(wall_f, wall)
+        if not self._tb_ready:
+            self._tb_ready = True
+            self._tb_wall_f = wall_f
+            self._tb_mono = mono
+            self._tb_now_f = wall_f
+            return int(wall_f)
+        dm: float | None = None
+        if mono is not None and self._tb_mono is not None:
+            dm = max(0.0, float(mono) - float(self._tb_mono))
+        if dm is None:
+            # 没有单调时钟的极端兜底：沿用旧墙上时间差（无法感知系统时间跳变）
+            expected = self._tb_now_f + (wall_f - self._tb_wall_f)
+        else:
+            expected = self._tb_now_f + dm
+        dev = wall_f - expected
+        delta = 0
+        if abs(dev) > CLOCK_JUMP_TOLERANCE_SEC:
+            delta = self._delta_int(dev)
+            if delta and rebase:
+                self._rebase_open_intervals(delta, int(wall_f))
+            if delta:
+                self._shift_bookkeeping(delta)
+        self._tb_wall_f = wall_f
+        self._tb_mono = mono
+        self._tb_now_f = wall_f
+        return int(wall_f)
+
+    def _note_api_failure(self, key: str, exc: Exception) -> None:
+        n = int(self._api_fail.get(key, 0)) + 1
+        self._api_fail[key] = n
+        if n == 1 or n % API_FAILURES_PER_WARN == 0:
+            log.warning("%s failed (consecutive=%d), unknown state treated as not-active: %s: %s",
+                        key, n, type(exc).__name__, exc)
+
+    def _clear_api_failure(self, key: str) -> None:
+        self._api_fail.pop(key, None)
+
+    def _handle_unknown_active(self, now: int) -> None:
+        """空闲 / 锁屏 API 不可用：状态未知时保守处理——结束当前活跃会话（不把未知时间算成使用），
+        但继续进程扫描与落库，接口恢复后自动开始新会话。"""
+        if self.session is not None:
+            self._close_session_at(now)
+
     # ------------------------------------------------------------ 主循环 tick
     def tick(self, now: int | None = None) -> None:
         with self._lock:
-            now = int(now if now is not None else self.clock.now())
+            wall_f = self._clock_wall(now)
+            mono = self._mono_for(wall_f, now)
             if self.stopped or self.paused:
-                self._last_tick = now
+                self._sync_clock(wall_f, mono, rebase=False)
+                self._last_tick = int(wall_f)
+                self._last_tick_mono = mono
+                self._last_wall_f = wall_f
                 return
-            prev = self._last_tick
-            self._last_tick = now
             gap_limit = max(self.poll_interval * 3, 20)
-            if prev is not None and (now - prev) > gap_limit:
-                # 睡眠/休眠：上一段截到 prev，醒来重新开始（睡眠期间不算开启）
+            sleep_gap = False
+            if self._last_tick is not None:
+                if mono is not None and self._last_tick_mono is not None:
+                    # Windows 上单调时钟（QPC）包含睡眠时间；睡眠/休眠回来间隔会远大于轮询周期
+                    sleep_gap = (float(mono) - float(self._last_tick_mono)) > gap_limit
+                elif self._last_wall_f is not None:
+                    sleep_gap = (wall_f - float(self._last_wall_f)) > gap_limit
+            if sleep_gap:
+                # 睡眠/休眠：上一段截到上次 tick，醒来重新开始（睡眠期间不算开启）
+                prev = int(self._last_tick)
                 self._close_session(prev)
                 self._close_idle_mark(prev)
                 self._close_all_bg_marks(prev)
                 self._close_all_game_runs(prev)
                 self._idle = False
                 self._locked = False
-                self._active_prev = None
-                self._fg_game_pid = None
-                prev = None
+                self._last_tick = None
+                self._sync_clock(wall_f, mono, rebase=False)
+            else:
+                # 正常推进；系统时间 / 校时大幅跳变时在这里平移进行中的区间（时长不变）
+                self._sync_clock(wall_f, mono, rebase=True)
+
+            now_i = int(wall_f)
+            self._last_tick = now_i
+            self._last_tick_mono = mono
+            self._last_wall_f = wall_f
 
             try:
                 locked = bool(self.backend.is_locked())
-            except Exception:  # noqa: BLE001
-                locked = False
+            except Exception as exc:  # noqa: BLE001
+                self._note_api_failure("is_locked", exc)
+                self._handle_unknown_active(now_i)
+                self._scan_processes_if_due(now_i)
+                self._maybe_flush(now_i)
+                return
+            self._clear_api_failure("is_locked")
             if locked:
                 if not self._locked:
                     # 进入锁屏：前台软件仍在开着 → 记一段挂机区间（从此刻开始，直到解锁）
                     if self._idle_mark is None and self.session is not None:
-                        self._begin_idle_mark(now, idle_age=None)
-                    self._close_session(now)
+                        self._begin_idle_mark(now_i, idle_age=None)
+                    self._close_session(now_i)
                 self._locked = True
-                self._active_prev = None
-                self._fg_game_pid = None
-                self._scan_processes_if_due(now)
-                self._maybe_flush(now)
+                self._scan_processes_if_due(now_i)
+                self._maybe_flush(now_i)
                 return
             self._locked = False
 
             try:
-                idle_age = float(self.backend.get_idle_seconds())
-            except Exception:  # noqa: BLE001
-                idle_age = 0.0
+                idle_age = max(0.0, float(self.backend.get_idle_seconds()))
+            except Exception as exc:  # noqa: BLE001
+                self._note_api_failure("get_idle_seconds", exc)
+                self._handle_unknown_active(now_i)
+                self._scan_processes_if_due(now_i)
+                self._maybe_flush(now_i)
+                return
+            self._clear_api_failure("get_idle_seconds")
             if idle_age >= self.idle_threshold:
                 if not self._idle:
                     if self.session is not None:
-                        self._begin_idle_mark(now, idle_age=idle_age)
+                        self._begin_idle_mark(now_i, idle_age=idle_age)
                     self._idle = True
-                self._active_prev = None
-                self._fg_game_pid = None
-                self._scan_processes_if_due(now)
-                self._maybe_flush(now)
+                self._scan_processes_if_due(now_i)
+                self._maybe_flush(now_i)
                 return
             self._idle = False
             # 离开空闲 / 锁屏：挂机区间收尾（此刻恢复输入或解锁）
-            self._close_idle_mark(now)
+            self._close_idle_mark(now_i)
 
             fg = self.backend.get_foreground_info()
             if int(fg.pid or 0) == os.getpid():
@@ -185,42 +376,42 @@ class Collector:
                     res = Resolved(app_name=res.app_name, track=False)
             if res.track:
                 # 记住「进程名 -> exe 路径」，主界面用它在本地取软件图标（仅本地保存，不上传）
-                self._remember_path(fg.process_name, fg.exe_path, now)
+                self._remember_path(fg.process_name, fg.exe_path, now_i)
             # 这个软件回到前台了：结束它的后台区间（按软件合并，多个进程共用一条）
-            self._close_bg_mark(res.app_name, now)
+            self._close_bg_mark(res.app_name, now_i)
             if not res.track:
-                self._close_session(now)
-                self._active_prev = None
-                self._fg_game_pid = None
+                self._close_session(now_i)
             else:
                 title = (fg.window_title or "")[: self.max_title]
                 # 会话身份不含窗口标题：同一进程同一应用内标题变化（视频进度、未读数等）只更新标题，不拆会话
                 key = (int(fg.pid), fg.process_name, res.app_name, res.game_name or "")
+                new_session = False
                 if self.session is not None and self.session["key"] == key:
                     if title != self.session.get("title"):
                         self.session["title"] = title
                         self.storage.update_event_title(self.session["id"], title)
                 else:
-                    self._close_session(now)
-                    self._start_session(now, fg, title, res, key)
+                    self._close_session(now_i)
+                    self._start_session(now_i, fg, title, res, key)
+                    new_session = True
 
                 if res.game_name:
                     pid_i = int(fg.pid)
                     run = self.game_runs.get(pid_i)
                     if run is None:
-                        run = self._open_game_run(now, pid_i, fg.process_name, fg.exe_path,
+                        run = self._open_game_run(now_i, pid_i, fg.process_name, fg.exe_path,
                                                   res.game_name, res.platform or "")
-                    # 只有上一次活跃 tick 的前台也是同一个游戏，才把这段间隔计入前台时长
-                    if (self._fg_game_pid == pid_i and prev is not None and self._active_prev is not None
-                            and (now - self._active_prev) <= gap_limit):
-                        run["foreground_sec"] += max(0, now - self._active_prev)
-                    self._fg_game_pid = pid_i
-                else:
-                    self._fg_game_pid = None
-                self._active_prev = now
+                    if run.get("fg_open_since") is None:
+                        # 前台会话开始时（或同会话中途重建运行记录时）挂上前台时间片，
+                        # 之后统一由会话收尾 / flush 结算，保证与 usage_events 口径一致
+                        s = self.session
+                        if new_session and s is not None:
+                            run["fg_open_since"] = int(s["start_ts"])
+                        else:
+                            run["fg_open_since"] = int(now_i)
 
-            self._scan_processes_if_due(now)
-            self._maybe_flush(now)
+            self._scan_processes_if_due(now_i)
+            self._maybe_flush(now_i)
 
     # ------------------------------------------------------------ 会话
     def _start_session(self, now: int, fg, title: str, res, key: tuple) -> None:
@@ -236,6 +427,14 @@ class Collector:
         if self._known_apps is not None:
             self._known_apps.add(res.app_name)
 
+    def _settle_run_fg(self, run: dict, end: int) -> None:
+        """把游戏运行记录上尚未结算的前台时间片截到 end（只结算一次）。"""
+        op = run.get("fg_open_since")
+        if op is None:
+            return
+        run["foreground_sec"] = int(run.get("foreground_sec", 0)) + max(0, int(end) - int(op))
+        run["fg_open_since"] = None
+
     def _close_session_at(self, end: int) -> None:
         s = self.session
         if s is None:
@@ -243,6 +442,11 @@ class Collector:
         self.session = None
         start = int(s["start_ts"])
         end = max(start, int(end))
+        if s.get("game_name"):
+            run = self.game_runs.get(int(s.get("pid", 0) or 0))
+            if run is not None and run.get("fg_open_since") is not None:
+                # 游戏前台时间与 usage_events 同一端点结算：会话结束/截断时同时截断前台时间片
+                self._settle_run_fg(run, end)
         self.storage.update_event(s["id"], end_ts=end, duration_sec=end - start, idle_sec=0)
 
     def _close_session(self, now: int, idle_age: float = 0.0) -> None:
@@ -286,14 +490,16 @@ class Collector:
         s = self.session
         if s is None:
             return
-        if not self._can_mark(s.get("app_name", ""), s.get("process_name", ""), s.get("game_name")):
-            self._close_session(now)
-            return
         start = int(s["start_ts"])
         if idle_age is not None and idle_age > 0:
             split = max(start, min(int(now), int(now) - int(idle_age)))
         else:
             split = int(now)
+        if not self._can_mark(s.get("app_name", ""), s.get("process_name", ""), s.get("game_name")):
+            # 游戏不写挂机区间（进程开启由 game_runs.running_sec 记录），但活跃会话同样必须
+            # 截到真正的空闲起点，并同步结算最后一个前台时间片（不能把空闲算成游玩/使用）
+            self._close_session_at(split)
+            return
         self._close_session_at(split)
         self._idle_mark = self._open_mark(
             "idle", now, s.get("app_name", ""), s.get("process_name", ""),
@@ -332,19 +538,30 @@ class Collector:
             platform=platform, exe_path=exe_path, start_ts=now)
         run = {
             "id": run_id, "process_name": process_name, "game_name": game_name,
-            "platform": platform, "exe_path": exe_path, "start_ts": now, "foreground_sec": 0,
+            "platform": platform, "exe_path": exe_path, "start_ts": int(now),
+            "foreground_sec": 0, "fg_open_since": None,
         }
         self.game_runs[int(pid)] = run
         return run
 
     def _close_game_run(self, pid: int, now: int) -> None:
-        run = self.game_runs.pop(pid, None)
+        run = self.game_runs.get(pid)
         if run is None:
             return
+        now = int(now)
+        # 进程退出时若仍挂着前台时间片：先结算最后一个时间片；当前会话正是该游戏则同步收尾会话
+        if run.get("fg_open_since") is not None:
+            self._settle_run_fg(run, now)
+            s = self.session
+            if (s is not None and int(s.get("pid", 0) or 0) == int(pid)
+                    and s.get("game_name")):
+                self._close_session_at(now)
+        self.game_runs.pop(pid, None)
         start = int(run["start_ts"])
-        end = max(start, int(now))
+        end = max(start, now)
+        fg = max(0, min(int(run.get("foreground_sec", 0)), end - start))
         self.storage.update_game_run(run["id"], end_ts=end, running_sec=end - start,
-                                     foreground_sec=int(run["foreground_sec"]))
+                                     foreground_sec=fg)
 
     def _close_all_game_runs(self, now: int) -> None:
         for pid in list(self.game_runs):
@@ -543,53 +760,68 @@ class Collector:
                                                  rep[0], rep[1], ent["category"])
 
     # ------------------------------------------------------------ flush / pause / stop
+    def _run_totals(self, run: dict, now: int) -> tuple[int, int, int]:
+        """返回 (end_ts, running_sec, foreground_sec)：前台含当前未闭合时间片，且不超过运行时长。"""
+        start = int(run["start_ts"])
+        end = max(start, int(now))
+        running = end - start
+        fg = int(run.get("foreground_sec", 0))
+        op = run.get("fg_open_since")
+        if op is not None:
+            fg += max(0, end - int(op))
+        fg = max(0, min(fg, running))
+        return end, running, fg
+
     def _maybe_flush(self, now: int) -> None:
         if (now - self._last_flush) >= self.flush_interval:
-            self.flush(now)
+            self._flush_at(now)
+
+    def _flush_at(self, now: int) -> None:
+        now = int(now)
+        self._last_flush = now
+        s = self.session
+        if s is not None:
+            start = int(s["start_ts"])
+            end = max(start, now)
+            self.storage.update_event(s["id"], end_ts=end, duration_sec=end - start, idle_sec=0)
+        if self._idle_mark is not None:
+            self._close_mark(self._idle_mark, now)
+        for m in self._bg_marks.values():
+            self._close_mark(m, now)
+        for _pid, run in self.game_runs.items():
+            end, running, fg = self._run_totals(run, now)
+            self.storage.update_game_run(run["id"], end_ts=end, running_sec=running,
+                                         foreground_sec=fg)
 
     def flush(self, now: int | None = None) -> None:
         with self._lock:
-            now = int(now if now is not None else self.clock.now())
-            self._last_flush = now
-            s = self.session
-            if s is not None:
-                start = int(s["start_ts"])
-                end = max(start, now)
-                self.storage.update_event(s["id"], end_ts=end, duration_sec=end - start, idle_sec=0)
-            if self._idle_mark is not None:
-                self._close_mark(self._idle_mark, now)
-            for m in self._bg_marks.values():
-                self._close_mark(m, now)
-            for pid, run in self.game_runs.items():
-                start = int(run["start_ts"])
-                end = max(start, now)
-                self.storage.update_game_run(run["id"], end_ts=end, running_sec=end - start,
-                                             foreground_sec=int(run["foreground_sec"]))
+            now = self._sync_clock(now)
+            self._flush_at(now)
 
     def pause(self, now: int | None = None) -> None:
         with self._lock:
             if self.paused:
                 return
-            now = int(now if now is not None else self.clock.now())
+            now = self._sync_clock(now)
             self._close_session(now)
             self._close_idle_mark(now)
             self._close_all_bg_marks(now)
             self._close_all_game_runs(now)
             self.paused = True
-            self._active_prev = None
-            self._fg_game_pid = None
             self._last_tick = now
+            self._last_tick_mono = self._clock_mono()
+            self._last_wall_f = self._tb_wall_f
             self.storage.set_meta("paused", "1")
 
     def resume(self, now: int | None = None) -> None:
         with self._lock:
             if not self.paused or self.stopped:
                 return
-            now = int(now if now is not None else self.clock.now())
+            now = self._sync_clock(now, rebase=False)
             self.paused = False
             self._last_tick = now
-            self._active_prev = None
-            self._fg_game_pid = None
+            self._last_tick_mono = self._clock_mono()
+            self._last_wall_f = self._tb_wall_f
             self._last_flush = now
             self._last_game_scan = now
             self.storage.set_meta("paused", "0")
@@ -597,10 +829,11 @@ class Collector:
     def stop(self, now: int | None = None) -> None:
         with self._lock:
             self.stopped = True
-            now = int(now if now is not None else self.clock.now())
+            now = self._sync_clock(now)
             self._close_session(now)
             self._close_idle_mark(now)
             self._close_all_bg_marks(now)
             self._close_all_game_runs(now)
-            self._active_prev = None
-            self._fg_game_pid = None
+            self._last_tick = now
+            self._last_tick_mono = self._clock_mono()
+            self._last_wall_f = self._tb_wall_f

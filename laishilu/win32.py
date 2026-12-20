@@ -100,11 +100,11 @@ if IS_WINDOWS:
         return int(kernel32.GetTickCount())
 
     def get_idle_seconds() -> float:
-        """距最后一次键盘/鼠标输入的秒数（GetLastInputInfo）。"""
+        """距最后一次键盘/鼠标输入的秒数（GetLastInputInfo）；API 失败时抛异常，不伪装成 0。"""
         lii = LASTINPUTINFO()
         lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
         if not user32.GetLastInputInfo(ctypes.byref(lii)):
-            return 0.0
+            raise OSError(f"GetLastInputInfo failed (winerror={ctypes.get_last_error()})")
         elapsed_ms = (get_tick_count() - int(lii.dwTime)) & 0xFFFFFFFF
         return elapsed_ms / 1000.0
 

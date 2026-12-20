@@ -1,4 +1,4 @@
-"""T8 验收脚本：逐条跑 FR-01 ~ FR-16。
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-17。
 
 运行：python tests/acceptance.py
 结果写入项目根目录 acceptance_report.md。
@@ -41,9 +41,13 @@ from laishilu.timesync import TimeSync  # noqa: E402
 class FakeClock:
     def __init__(self, t: int):
         self.t = int(t)
+        self.mono: float | None = None   # None 时单调时钟跟随 t；测试时间跳变时可单独设置
 
     def now(self) -> int:
         return self.t
+
+    def monotonic(self) -> float:
+        return float(self.t if self.mono is None else self.mono)
 
 
 class FakeBackend:
@@ -515,9 +519,16 @@ class AcceptanceTests(unittest.TestCase):
         by_name = {r[0]: r for r in runs}
         self.assertEqual(set(by_name), {"cs2.exe", "YuanShen.exe"})
         self.assertEqual(by_name["cs2.exe"][2], "Steam")
-        self.assertEqual(by_name["cs2.exe"][3:7], (t0, t0 + 60, 60, 30))  # 前台 30s，总运行 60s
+        # 游戏前台与使用会话统一口径：cs2 会话 35s（t0→t0+35），运行记录前台也是 35s，总运行 60s
+        self.assertEqual(by_name["cs2.exe"][3:7], (t0, t0 + 60, 60, 35))
         self.assertEqual(by_name["YuanShen.exe"][2], "独立")
         self.assertEqual(by_name["YuanShen.exe"][3:7], (t0, t0 + 60, 60, 0))  # 纯后台运行
+        # 数据一致性：game_runs 前台 == usage_events 游戏会话之和；前台+后台 == 总运行
+        rep_g = report.build_report_data(env.st.conn, t0 - 3600, t0 + 3600)
+        cs2_rep = next(g for g in rep_g["games"] if g["game_name"] == "Counter-Strike 2")
+        self.assertEqual(cs2_rep["foreground_sec"], 35)
+        self.assertEqual(cs2_rep["foreground_sec"] + cs2_rep["background_sec"], cs2_rep["running_sec"])
+        self.assertEqual(cs2_rep["running_sec"], 60)
         # 自定义 games.json + 启动器不算游戏
         env.cfg.games_path.write_text(json.dumps({"MyGame.exe": {"name": "我的自定义游戏", "platform": "Steam"}}, ensure_ascii=False), encoding="utf-8")
         cat = Catalog(env.cfg, scan_platforms=False)
@@ -1468,6 +1479,81 @@ class AcceptanceTests(unittest.TestCase):
         th.join(timeout=3)
         self.assertFalse(th.is_alive(), "主界面线程未退出")
 
+        # 3.5) 跨零点刷新 + 写版本号竞态回归（「过 12 点一分钟不刷新」）：
+        #  a. 窗口开着跨过 0 点，下一次定时 tick 必须切到新的一天并重查数据；
+        #  b. 查询拿到快照 (seq=S) 之后、界面记 quick_sig 之前采集线程又写入一笔 (seq=S+1)：
+        #     旧实现把 S+1 当成「已读」→ 后续 tick 全部跳过，要等下一次写入（落库周期约 30s）才补上；
+        #     现在 quick_sig 记的是快照的 S，下一次 tick 必须把新数据查出来。
+        envm = make_env()
+        ctl2 = Ctl()
+        ctl2.catalog, ctl2.collector = envm.cat, envm.col
+        envm.clock.t = local_ts(2026, 12, 20, 23, 59, 50)
+        e_m = envm.st.create_event("Microsoft Edge", "msedge.exe", 1, "x",
+                                   local_ts(2026, 12, 20, 23, 0, 0), category="browsing")
+        envm.st.update_event(e_m, local_ts(2026, 12, 20, 23, 10, 0), 600, 0)
+        win_m = DashboardWindow(ctl2, envm.st, now_fn=lambda: envm.clock.t)
+        thm, tidm = open_dashboard_in_thread(win_m)
+        time.sleep(0.35)
+        hwnd_m = win_m.hwnd
+        self.assertEqual(win_m.start_ts, local_ts(2026, 12, 20))
+        self.assertEqual(win_m.data["kpis"]["active_sec"], 600)
+        envm.clock.t = local_ts(2026, 12, 21, 0, 0, 3)
+        u32.PostMessageW(hwnd_m, 0x0113, 1, 0)   # WM_TIMER, TIMER_REFRESH
+        for _ in range(80):
+            if win_m.start_ts == local_ts(2026, 12, 21):
+                break
+            time.sleep(0.05)
+        self.assertEqual(win_m.start_ts, local_ts(2026, 12, 21), "跨零点后定时刷新应切到新的一天")
+        self.assertEqual(win_m.data["kpis"]["active_sec"], 0, "新的一天从 0 开始")
+        e_n = envm.st.create_event("WorkBuddy", "WorkBuddy-app.exe", 2, "WorkBuddy",
+                                   local_ts(2026, 12, 21, 0, 0, 10), category="work")
+        envm.st.update_event(e_n, local_ts(2026, 12, 21, 0, 1, 10), 60, 0)
+        envm.clock.t = local_ts(2026, 12, 21, 0, 0, 8)
+        u32.PostMessageW(hwnd_m, 0x0113, 1, 0)
+        for _ in range(80):
+            if win_m.data["kpis"]["active_sec"] == 60:
+                break
+            time.sleep(0.05)
+        self.assertEqual(win_m.data["kpis"]["active_sec"], 60, "新一天的数据应随下一次定时刷新显示")
+
+        e_p = envm.st.create_event("Python", "python.exe", 3, "py",
+                                   local_ts(2026, 12, 21, 0, 0, 20), category="other")
+        envm.st.update_event(e_p, local_ts(2026, 12, 21, 0, 1, 20), 60, 0)
+        orig_snap = envm.st.read_snapshot
+        raced: list[int] = []
+
+        def racing_snapshot(fn):
+            seq, snap = orig_snap(fn)
+            if not raced:   # 快照刚返回、refresh() 还没记 quick_sig 时，采集线程又写入一笔
+                raced.append(1)
+                e_q = envm.st.create_event("QQ", "QQ.exe", 4, "QQ",
+                                           local_ts(2026, 12, 21, 0, 1, 30), category="communication")
+                envm.st.update_event(e_q, local_ts(2026, 12, 21, 0, 2, 30), 60, 0)
+            return seq, snap
+
+        envm.st.read_snapshot = racing_snapshot
+        try:
+            envm.clock.t = local_ts(2026, 12, 21, 0, 1, 15)
+            u32.PostMessageW(hwnd_m, 0x0113, 1, 0)   # 这一拍因 Python 写入而 refresh，快照里没有 QQ
+            for _ in range(80):
+                if win_m.data["kpis"]["active_sec"] == 120:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(win_m.data["kpis"]["active_sec"], 120)
+            self.assertTrue(raced, "应已在快照之后注入一笔竞态写入")
+            # 不再有新的写入；仅靠下一次定时 tick 就必须看到 QQ（旧实现会一直跳过）
+            envm.clock.t = local_ts(2026, 12, 21, 0, 1, 20)
+            u32.PostMessageW(hwnd_m, 0x0113, 1, 0)
+            for _ in range(80):
+                if win_m.data["kpis"]["active_sec"] == 180:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(win_m.data["kpis"]["active_sec"], 180,
+                             "快照之后落库的写入必须在下一个定时刷新就被看到（不能被版本号吞掉）")
+        finally:
+            envm.st.read_snapshot = orig_snap
+        close_dashboard_in_thread(win_m, thm, tidm)
+
         # 4) 手动启动带主界面、自启带 --background；采集器识别自身进程并记为「来时路」（统计里排除）
         app_src = (ROOT / "laishilu" / "app.py").read_text(encoding="utf-8")
         self.assertIn("--background", app_src)
@@ -1860,6 +1946,343 @@ class AcceptanceTests(unittest.TestCase):
 
 
 
+    # ---------------------------------------------------------- FR-17
+    def test_fr17_time_accounting_and_resilience(self):
+        """时间统计准确性（游戏空闲/切换/锁屏/暂停、时钟跳变、校时偏移）与 Windows API 异常容错。"""
+        cs2_path = r"D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+        note_path = r"C:\Windows\System32\notepad.exe"
+        cs2 = win32.ForegroundInfo(pid=300, process_name="cs2.exe", exe_path=cs2_path,
+                                   window_title="Counter-Strike 2", class_name="Valve001")
+        note = win32.ForegroundInfo(pid=500, process_name="notepad.exe", exe_path=note_path,
+                                    window_title="无标题 - 记事本", class_name="Notepad")
+
+        def game_env(**overrides):
+            e = make_env(game_scan_interval_sec=10, flush_interval_sec=30, **overrides)
+            e.be.procs = [(300, "cs2.exe", cs2_path), (500, "notepad.exe", note_path)]
+            e.be.fg = cs2
+            return e
+
+        def game_rows(e):
+            return rows(e.st.conn,
+                        "SELECT start_ts, end_ts, duration_sec, game_name FROM usage_events "
+                        "WHERE game_name IS NOT NULL ORDER BY id")
+
+        def run_rows(e):
+            return rows(e.st.conn,
+                        "SELECT start_ts, end_ts, running_sec, foreground_sec FROM game_runs ORDER BY id")
+
+        def assert_game_consistent(e, label, start=None, end=None):
+            evs = game_rows(e)
+            runs = run_rows(e)
+            fg_events = sum(int(r[2] or 0) for r in evs)
+            fg_runs = sum(int(r[3] or 0) for r in runs)
+            run_sec = sum(int(r[2] or 0) for r in runs)
+            self.assertEqual(fg_events, fg_runs, f"{label}: usage_events 与 game_runs 前台时间应一致")
+            for r in runs:
+                st, et, rs, fg = (int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+                self.assertGreaterEqual(fg, 0, f"{label}: 前台时间不能为负")
+                self.assertLessEqual(fg, rs, f"{label}: 前台不能超过总运行")
+                self.assertEqual(rs, et - st, f"{label}: running_sec 应等于起止时间差")
+            self.assertLessEqual(fg_events, run_sec + 1, f"{label}: 游戏前台不能超过游戏总运行时间")
+            if evs or runs:
+                lo = start if start is not None else min([int(r[0]) for r in evs + runs]) - 60
+                hi = end if end is not None else max([int(r[1]) for r in evs + runs]) + 60
+                d = report.build_report_data(e.st.conn, lo, hi)
+                for g in d["games"]:
+                    self.assertGreaterEqual(g["foreground_sec"], 0, label)
+                    self.assertLessEqual(g["foreground_sec"], g["running_sec"], f"{label}: 报表前台<=运行")
+                    self.assertEqual(g["foreground_sec"] + g["background_sec"], g["running_sec"],
+                                     f"{label}: 报表前台+后台==总运行")
+
+        # 1) 游戏前台进入空闲：活跃/前台截到真正空闲起点，空闲不计入游玩；进程仍运行计开启
+        env = game_env(idle_threshold_sec=3)
+        t0 = env.clock.t
+        for i in range(4):  # t0..t0+15 活跃
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        env.be.idle = 5.0   # t0+20 时已空闲 5s → 真正空闲起点 t0+15
+        env.clock.t = t0 + 20
+        env.col.tick(env.clock.t)
+        self.assertTrue(env.col.is_idle)
+        self.assertEqual(game_rows(env), [(t0, t0 + 15, 15, "Counter-Strike 2")],
+                         "游戏进入空闲应截到真正空闲起点，不能把空闲算成游玩")
+        self.assertEqual(rows(env.st.conn, "SELECT COUNT(*) FROM usage_marks")[0][0], 0,
+                         "游戏不写挂机标记（开启由 game_runs 记录）")
+        env.col.flush(t0 + 20)
+        self.assertEqual(run_rows(env), [(t0, t0 + 20, 20, 15)],
+                         "空闲时游戏进程仍运行：running_sec 继续，foreground_sec 只到空闲起点")
+        # 继续空闲再恢复游玩
+        env.clock.t = t0 + 25
+        env.be.idle = 10.0
+        env.col.tick(env.clock.t)
+        env.clock.t = t0 + 30
+        env.be.idle = 0.0
+        env.col.tick(env.clock.t)
+        env.clock.t = t0 + 35
+        env.col.tick(env.clock.t)
+        env.clock.t = t0 + 40
+        env.col.stop(env.clock.t)
+        self.assertEqual([r[2] for r in game_rows(env)], [15, 10], "空闲后恢复应开新会话")
+        self.assertEqual(sum(r[2] for r in run_rows(env)), 40)
+        self.assertEqual(sum(r[3] for r in run_rows(env)), 25)
+        assert_game_consistent(env, "游戏空闲")
+        d = report.build_report_data(env.st.conn, t0 - 60, t0 + 120)
+        g = next(x for x in d["games"] if x["game_name"] == "Counter-Strike 2")
+        self.assertEqual((g["foreground_sec"], g["background_sec"], g["running_sec"]), (25, 15, 40))
+
+        # 2) 游戏切换到其他软件：最后一个前台时间片正确结算（35s 会话 == 35s 前台）
+        env = game_env()
+        t0 = env.clock.t
+        for i in range(7):  # t0..t0+30 cs2 前台
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        env.be.fg = note
+        for i in range(7, 11):  # t0+35..t0+50 notepad（切换在 t0+35 检测到 → cs2 35s）
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        env.col.stop(t0 + 55)
+        self.assertEqual(game_rows(env)[0][2], 35)
+        self.assertEqual(run_rows(env)[0], (t0, t0 + 55, 55, 35))
+        assert_game_consistent(env, "游戏切软件")
+
+        # 3) 游戏进入锁屏：不再累计前台；解锁后继续；无挂机标记
+        env = game_env()
+        t0 = env.clock.t
+        for i in range(4):  # t0..t0+15
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        env.be.locked = True
+        env.clock.t = t0 + 20
+        env.col.tick(env.clock.t)
+        self.assertEqual(len(game_rows(env)), 1)
+        self.assertEqual(game_rows(env)[0][2], 20, "锁屏检测时刻收尾最后一个前台时间片")
+        for i in range(5, 7):  # 锁屏期间 +25/+30
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+        self.assertEqual(len(game_rows(env)), 1, "锁屏期间不应新增前台会话")
+        env.col.flush(t0 + 30)
+        self.assertEqual(run_rows(env), [(t0, t0 + 30, 30, 20)], "锁屏不累计前台游玩，但进程仍运行")
+        self.assertEqual(rows(env.st.conn, "SELECT COUNT(*) FROM usage_marks")[0][0], 0)
+        env.be.locked = False
+        env.clock.t = t0 + 35
+        env.col.tick(env.clock.t)
+        env.clock.t = t0 + 40
+        env.col.tick(env.clock.t)
+        env.col.stop(t0 + 45)
+        self.assertEqual([r[2] for r in game_rows(env)], [20, 10])
+        self.assertEqual(run_rows(env)[0], (t0, t0 + 45, 45, 30))
+        assert_game_consistent(env, "游戏锁屏")
+
+        # 4) 暂停 / 恢复 / 退出：重复 flush 不重复累计，最后一个时间片只结算一次，区间不重叠
+        env = game_env()
+        t0 = env.clock.t
+        for i in range(5):  # t0..t0+20
+            env.clock.t = t0 + i * 5
+            env.col.tick(env.clock.t)
+            env.col.flush(env.clock.t)   # 多次 flush 不得重复累计前台
+        self.assertEqual(game_rows(env), [(t0, t0 + 20, 20, "Counter-Strike 2")])
+        self.assertEqual(run_rows(env), [(t0, t0 + 20, 20, 20)])
+        env.clock.t = t0 + 25
+        env.col.pause()
+        env.col.pause()   # 幂等
+        env.col.flush(t0 + 25)
+        env.clock.t = t0 + 25
+        env.col.flush(t0 + 25)
+        self.assertEqual(game_rows(env), [(t0, t0 + 25, 25, "Counter-Strike 2")])
+        self.assertEqual(run_rows(env), [(t0, t0 + 25, 25, 25)])
+        env.clock.t = t0 + 35
+        env.col.resume()
+        for i in (35, 40):
+            env.clock.t = t0 + i
+            env.col.tick(env.clock.t)
+        env.clock.t = t0 + 45
+        env.col.stop()
+        evs = game_rows(env)
+        self.assertEqual([(r[0], r[1], r[2]) for r in evs], [(t0, t0 + 25, 25), (t0 + 35, t0 + 45, 10)])
+        self.assertEqual([(r[0], r[1], r[2], r[3]) for r in run_rows(env)],
+                         [(t0, t0 + 25, 25, 25), (t0 + 35, t0 + 45, 10, 10)])
+        for a, b in zip(evs, evs[1:]):
+            self.assertLessEqual(a[1], b[0], "会话区间不能重叠")
+        assert_game_consistent(env, "暂停恢复")
+
+        # 5) 系统时钟向后调整：已累计使用时间不减少，后续计时继续
+        env = make_env()
+        clock = env.clock
+        clock.mono = float(clock.t)
+        t0 = clock.t
+        env.col.tick()
+        for _ in range(6):
+            clock.t += 5
+            clock.mono += 5
+            env.col.tick()
+        env.col.flush()
+        ev = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events")[0]
+        self.assertEqual(ev[2], 30)
+        last_dur = 30
+        # 真实经过 5s，墙上时间却突然回拨 1 小时
+        clock.mono += 5
+        clock.t = clock.t + 5 - 3600
+        env.col.tick()
+        env.col.flush()
+        ev = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events")[0]
+        self.assertGreaterEqual(ev[2], last_dur, "时钟回拨后已累计时长不能减少")
+        self.assertEqual(ev[2], 35)
+        self.assertEqual(ev[1] - ev[0], ev[2])
+        last_dur = ev[2]
+        for _ in range(3):
+            clock.mono += 5
+            clock.t += 5
+            env.col.tick()
+            cur = rows(env.st.conn, "SELECT duration_sec FROM usage_events")[0][0]
+            self.assertGreaterEqual(cur, last_dur)
+            last_dur = cur
+        env.col.stop()
+        ev = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events")
+        self.assertEqual(len(ev), 1, "时钟回拨不能错误拆分会话")
+        self.assertEqual(ev[0], (t0 - 3600, t0 - 3600 + 50, 50))
+        self.assertEqual(env.st.conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 1)
+
+        # 6) 系统时钟向前调整：不误判为睡眠/普通活跃；后台区间也不被拉长
+        env = make_env()
+        env.be.procs = [(100, "Code.exe", r"C:\Apps\Code.exe"),
+                        (200, "WeChat.exe", r"C:\Program Files\Tencent\WeChat\WeChat.exe")]
+        env.be.visible_pids = {200}
+        clock = env.clock
+        clock.mono = float(clock.t)
+        t0 = clock.t
+        env.col.tick()
+        for _ in range(3):
+            clock.t += 5
+            clock.mono += 5
+            env.col.tick()
+        # 真实只过了 5s，墙钟向前跳 1 小时
+        clock.t += 3605
+        clock.mono += 5
+        env.col.tick()
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events")
+        self.assertEqual(len(evs), 1, "墙上时间向前跳变不能被当成睡眠而拆分会话")
+        self.assertEqual(evs[0][2], 20, "向前跳变不能把 1 小时算成活跃")
+        for _ in range(2):
+            clock.t += 5
+            clock.mono += 5
+            env.col.tick()
+        env.col.stop()
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events")
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0][2], 30)
+        self.assertEqual(evs[0][1] - evs[0][0], 30)
+        marks = rows(env.st.conn, "SELECT app_name, start_ts, end_ts FROM usage_marks WHERE kind='background'")
+        self.assertEqual(len(marks), 1)
+        self.assertEqual(marks[0][0], "微信")
+        self.assertEqual(marks[0][2] - marks[0][1], 30, "后台区间也不能把时钟跳变算成开启时间")
+        from laishilu.dashboard_ui import build_dashboard_data
+        got = build_dashboard_data(env.st.conn, t0 - 3600, t0 + 7200)
+        self.assertEqual(got["kpis"]["active_sec"], 30)
+        self.assertEqual(got["kpis"]["background_sec"], 30)
+
+        # 7) TimeSync 校时偏移正向/反向大幅变化：会话不拆、时长不失真
+        env = make_env()
+        wall = [float(env.clock.t)]
+        mono = [float(env.clock.t)]
+        ts = TimeSync(local_now=lambda: wall[0], monotonic_now=lambda: mono[0])
+        env.col = Collector(env.cfg, ts, env.st, env.cat, backend=env.be)
+        col = env.col
+        col.tick()
+        for _ in range(3):
+            wall[0] += 5
+            mono[0] += 5
+            col.tick()
+        ts._offset += 3600.0          # 模拟网络校时：offset 正向大幅调整
+        wall[0] += 5
+        mono[0] += 5
+        col.tick()
+        ts._offset -= 7200.0          # 反向大幅调整
+        wall[0] += 5
+        mono[0] += 5
+        col.tick()
+        col.stop()
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events")
+        self.assertEqual(len(evs), 1, "校时偏移变化不能把进行中的会话当成睡眠拆分")
+        self.assertEqual(evs[0][2], 25, "会话时长只按真实经过时间累计")
+        self.assertEqual(evs[0][1] - evs[0][0], 25)
+        self.assertEqual(ts.monotonic(), mono[0])
+
+        # 8) Windows 空闲 API 异常：不能伪装成「刚操作过」而持续计为活跃；恢复后自动继续
+        env = make_env()
+        t0 = env.clock.t
+        calls = {"idle": 0}
+
+        def flaky_idle():
+            calls["idle"] += 1
+            if 2 <= calls["idle"] <= 10:   # 连续 9 次读取失败
+                raise OSError("GetLastInputInfo failed")
+            return 0.0
+
+        env.be.get_idle_seconds = flaky_idle
+        env.col.tick(t0)
+        with self.assertLogs("laishilu.collector", level="WARNING") as cm:
+            env.clock.t = t0 + 5
+            env.col.tick(env.clock.t)   # 失败：未知状态保守收尾当前活跃会话
+            for k in range(2, 8):       # 持续失败约 30s
+                env.clock.t = t0 + k * 5
+                env.col.tick(env.clock.t)
+        self.assertTrue(any("get_idle_seconds" in m for m in cm.output), "API 失败应写入 warning 日志")
+        env.col.flush(t0 + 40)
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events ORDER BY id")
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0][2], 5, "接口失败期间不能继续累计活跃时间")
+        # 持续失败期间进程扫描 / 落库不停止：继续 tick 到接口恢复
+        for k in (8, 9):
+            env.clock.t = t0 + k * 5
+            env.col.tick(env.clock.t)
+        env.clock.t = t0 + 55
+        env.col.tick(env.clock.t)       # 第 11 次成功 → 恢复采集，新会话
+        env.clock.t = t0 + 60
+        env.col.stop()
+        evs = rows(env.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events ORDER BY id")
+        self.assertEqual([(r[0], r[1], r[2]) for r in evs],
+                         [(t0, t0 + 5, 5), (t0 + 55, t0 + 60, 5)],
+                         "单次/持续接口故障不能导致采集器停止，恢复后应正常新开会话")
+        # 锁屏 API 异常同样不默认视为未锁屏/活跃，且不伪造挂机标记
+        env2 = make_env()
+        t0 = env2.clock.t
+        st2 = {"n": 0}
+
+        def flaky_lock():
+            st2["n"] += 1
+            if st2["n"] == 2:
+                raise OSError("OpenInputDesktop failed")
+            return False
+
+        env2.be.is_locked = flaky_lock
+        env2.col.tick(t0)
+        with self.assertLogs("laishilu.collector", level="WARNING") as cm2:
+            env2.clock.t = t0 + 5
+            env2.col.tick(env2.clock.t)
+        self.assertTrue(any("is_locked" in m for m in cm2.output))
+        env2.clock.t = t0 + 10
+        env2.col.tick(env2.clock.t)
+        env2.clock.t = t0 + 15
+        env2.col.stop()
+        evs2 = rows(env2.st.conn, "SELECT start_ts, end_ts, duration_sec FROM usage_events ORDER BY id")
+        self.assertEqual([(r[0], r[1], r[2]) for r in evs2], [(t0, t0 + 5, 5), (t0 + 10, t0 + 15, 5)])
+        self.assertEqual(rows(env2.st.conn, "SELECT COUNT(*) FROM usage_marks")[0][0], 0,
+                         "API 异常不能伪造挂机标记")
+        self.assertFalse(env2.col.is_locked)
+
+        # 9) 报表口径：旧数据 game_runs 前台 < usage_events 前台时也不能出现 前台+后台 > 总运行
+        env3 = make_env()
+        t3 = env3.clock.t
+        eid = env3.st.create_event("Counter-Strike 2", "cs2.exe", 300, "CS2", t3, category="game",
+                                   game_name="Counter-Strike 2")
+        env3.st.update_event(eid, t3 + 35, 35, 0)
+        rid = env3.st.create_game_run("cs2.exe", 300, "Counter-Strike 2", "Steam", cs2_path, t3)
+        env3.st.update_game_run(rid, t3 + 60, 60, 30)   # 旧口径遗留：前台 30 != 会话 35
+        d3 = report.build_report_data(env3.st.conn, t3 - 60, t3 + 120)
+        g3 = next(x for x in d3["games"] if x["game_name"] == "Counter-Strike 2")
+        self.assertEqual((g3["foreground_sec"], g3["background_sec"], g3["running_sec"]), (35, 25, 60))
+        self.assertEqual(g3["foreground_sec"] + g3["background_sec"], g3["running_sec"])
+
 # ================================================================ 报告输出
 FR_META = {
     "test_fr01_autostart": ("FR-01", "开机自启：HKCU Run，pythonw 无窗口，无需管理员"),
@@ -1876,12 +2299,15 @@ FR_META = {
     "test_fr12_compliance": ("FR-12", "红线：仅标准库、无保存弹窗、无管理员、无改系统时间"),
     "test_fr13_catalog_sync": ("FR-13", "识别库：30 天同步、上传体只含进程名、历史回填、断网静默"),
     "test_fr14_autostart_prompt_and_settings": ("FR-14", "开机自启：首次弹窗询问（默认「否」）、不自动开启、设置界面开关与提示"),
-    "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮（刷新/数据目录/设置）、前后台刷新（后台只记录不刷新，切前台立即刷新）、手动刷新、挂机/后台标记行、开启时长、单实例唤起；"
+    "test_fr15_dashboard_window": ("FR-15", "主界面：展示已记录数据、今日/本周/本月/今年切换、按钮（刷新/数据目录/设置）、前后台刷新（后台只记录不刷新，切前台立即刷新）、跨零点定时刷新切到新的一天、写版本号与数据同快照（查询后落库的写入下一次刷新就能看到）、手动刷新、挂机/后台标记行、开启时长、单实例唤起；"
                                            "可拖拽缩放 + 自适应布局 + GDI+ 矢量抗锯齿 + 内置思源黑体；离屏双缓冲不闪烁、帧缓存只重绘变化面板；"
                                            "排除自身（角落展示）；独立游戏排行榜"),
     "test_fr16_settings_data_archive_reset": ("FR-16", "设置页（整合在主界面窗口内，右上角返回）：显示当前数据位置并可打开文件夹；"
                                                         "存档位置可更改；重置数据先提示新存档路径，确认后归档为只读新存档并开始新记录；"
                                                         "字体大小可调（小/中/大，默认中 = 整体放大一档，立即生效并保存）"),
+    "test_fr17_time_accounting_and_resilience": ("FR-17", "时间统计准确性与异常容错：游戏空闲/切窗口/锁屏/暂停恢复时前台时间片统一结算、"
+                                                           "usage_events 与 game_runs 口径一致、前台+后台==总运行；系统时钟前后跳变与校时偏移不减少/不虚增时长；"
+                                                           "空闲/锁屏 API 失败保守处理并记日志，不停止采集"),
 }
 
 
@@ -1891,7 +2317,7 @@ def run_acceptance() -> unittest.TestResult:
     result = runner.run(suite)
     failed = {t.id().split(".")[-1] for t, _ in result.failures + result.errors}
     skipped = {t.id().split(".")[-1] for t, _ in result.skipped}
-    lines = ["# 验收结果（FR-01 ~ FR-16）", "",
+    lines = ["# 验收结果（FR-01 ~ FR-17）", "",
              f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
              f"- Python：{sys.version.split()[0]}",
              f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",

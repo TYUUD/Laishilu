@@ -58,6 +58,12 @@ class Storage:
         with self._lock:
             return fn(self.conn)
 
+    def read_snapshot(self, fn):
+        """在存储锁内一次性读出 (写版本号, 查询结果)：两者取自同一时刻。
+        界面用它记录「这份数据对应哪个写版本」，避免查询刚结束、采集线程又写入时把新版本号误记成已读。"""
+        with self._lock:
+            return int(self.write_seq), fn(self.conn)
+
     # ------------------------------------------------------------ meta
     def get_meta(self, key: str, default=None):
         with self._lock:
@@ -128,6 +134,15 @@ class Storage:
             self.conn.commit()
             self._bump()
 
+    def rebase_event(self, event_id: int, start_ts: int, end_ts: int, duration_sec: int) -> None:
+        """系统时间 / 校时偏移跳变时，把进行中的会话整体平移到新时间轴（时长不变）。"""
+        with self._lock:
+            self.conn.execute(
+                "UPDATE usage_events SET start_ts = ?, end_ts = ?, duration_sec = ? WHERE id = ?",
+                (int(start_ts), int(end_ts), max(0, int(duration_sec)), int(event_id)))
+            self.conn.commit()
+            self._bump()
+
     # ------------------------------------------------------------ usage_marks（挂机 / 后台区间）
     def create_mark(self, app_name: str, process_name: str, pid: int, start_ts: int,
                     kind: str, category: str = "other", game_name: str | None = None) -> int:
@@ -149,6 +164,16 @@ class Storage:
             self.conn.execute(
                 "UPDATE usage_marks SET end_ts = MAX(start_ts, ?) WHERE id = ?",
                 (int(end_ts), int(mark_id)))
+            self.conn.commit()
+            self._bump()
+
+    def rebase_mark(self, mark_id: int, start_ts: int, end_ts: int) -> None:
+        """系统时间 / 校时偏移跳变时，把进行中的挂机 / 后台区间整体平移到新时间轴。"""
+        st = int(start_ts)
+        with self._lock:
+            self.conn.execute(
+                "UPDATE usage_marks SET start_ts = ?, end_ts = MAX(?, ?) WHERE id = ?",
+                (st, st, int(end_ts), int(mark_id)))
             self.conn.commit()
             self._bump()
 
@@ -307,6 +332,17 @@ class Storage:
             self.conn.execute(
                 "UPDATE game_runs SET end_ts = ?, running_sec = ?, foreground_sec = ? WHERE id = ?",
                 (int(end_ts), max(0, int(running_sec)), max(0, int(foreground_sec)), int(run_id)))
+            self.conn.commit()
+            self._bump()
+
+    def rebase_game_run(self, run_id: int, start_ts: int, end_ts: int,
+                        running_sec: int, foreground_sec: int) -> None:
+        """系统时间 / 校时偏移跳变时，把进行中的游戏运行记录整体平移到新时间轴。"""
+        with self._lock:
+            self.conn.execute(
+                "UPDATE game_runs SET start_ts = ?, end_ts = ?, running_sec = ?, foreground_sec = ? WHERE id = ?",
+                (int(start_ts), int(end_ts), max(0, int(running_sec)), max(0, int(foreground_sec)),
+                 int(run_id)))
             self.conn.commit()
             self._bump()
 

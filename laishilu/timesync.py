@@ -90,9 +90,13 @@ class TimeSync:
 
     def __init__(self, db_path: str | Path | None = None, config=None,
                  local_now=time.time, ntp_servers=None, https_urls=None,
-                 timeout: float | None = None, interval_hours: float | None = None):
+                 timeout: float | None = None, interval_hours: float | None = None,
+                 monotonic_now=None):
         self.db_path = Path(db_path) if db_path else None
         self._local_now = local_now
+        # 单调时钟只用于计算「真实经过的时长」与睡眠间隔（Windows 上 QPC 包含睡眠时间），
+        # 不参与墙上日期时间；系统时间 / 校时 offset 的跳变不会影响它。
+        self._monotonic_now = monotonic_now or time.monotonic
         cfg = config
         self.ntp_servers = list(ntp_servers if ntp_servers is not None else (
             cfg.get("ntp_servers") if cfg is not None else DEFAULT_CONFIG["ntp_servers"]))
@@ -127,6 +131,10 @@ class TimeSync:
 
     def now(self) -> int:
         return int(self.now_float())
+
+    def monotonic(self) -> float:
+        """单调时钟（秒）：只用于时长计算，不受系统时间 / 校时 offset 影响。"""
+        return float(self._monotonic_now())
 
     def status(self) -> dict:
         return {"source": self._source, "offset_sec": self._offset, "last_sync_ts": self._last_sync_ts}

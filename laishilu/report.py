@@ -163,7 +163,9 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         idx = (int(r["w"]) + 6) % 7
         weekday[idx] = int(r["s"] or 0)
 
-    # 游戏：前台来自 usage_events，后台/运行来自 game_runs
+    # 游戏：前台以 usage_events 里的游戏会话时长为准（与采集器统一口径）；
+    # 后台 = 进程总运行时长 - 前台，保证「前台 + 后台 = 总运行」「前台 <= 总运行」，
+    # 同时兼容旧数据里 game_runs.foreground_sec 与 usage_events 不一致的情况。
     fg_rows = conn.execute(
         f"SELECT game_name, MAX(process_name) AS process_name, SUM(duration_sec) AS fg_sec, "
         f"COUNT(*) AS sessions "
@@ -177,28 +179,39 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
     games: list[dict] = []
     for r in fg_rows:
         name = r["game_name"]
-        fg = int(r["fg_sec"] or 0)
+        fg = max(0, int(r["fg_sec"] or 0))
         run = runs.pop(name, None)
-        run_sec = int(run["run_sec"] or 0) if run else fg
-        run_fg = int(run["run_fg_sec"] or 0) if run else fg
-        bg = max(0, run_sec - run_fg)
-        games.append({
-            "game_name": name, "platform": (run["platform"] if run and run["platform"] else ""),
-            "process_name": ((run["process_name"] if run and run["process_name"] else "")
-                             or r["process_name"] or ""),
-            "exe_path": (run["exe_path"] if run and run["exe_path"] else "") or "",
-            "foreground_sec": fg, "background_sec": bg, "running_sec": max(run_sec, fg),
-            "open_sec": max(run_sec, fg),
-            "sessions": int(r["sessions"] or 0), "launches": int(run["launches"] or 0) if run else 0,
-        })
+        if run:
+            run_sec = max(0, int(run["run_sec"] or 0))
+            running = max(run_sec, fg)
+            fg = min(fg, running)
+            bg = running - fg
+            games.append({
+                "game_name": name, "platform": (run["platform"] if run["platform"] else ""),
+                "process_name": ((run["process_name"] if run["process_name"] else "")
+                                 or r["process_name"] or ""),
+                "exe_path": (run["exe_path"] if run["exe_path"] else "") or "",
+                "foreground_sec": fg, "background_sec": bg, "running_sec": running,
+                "open_sec": running,
+                "sessions": int(r["sessions"] or 0), "launches": int(run["launches"] or 0),
+            })
+        else:
+            games.append({
+                "game_name": name, "platform": "", "process_name": r["process_name"] or "",
+                "exe_path": "", "foreground_sec": fg, "background_sec": 0, "running_sec": fg,
+                "open_sec": fg, "sessions": int(r["sessions"] or 0), "launches": 0,
+            })
     for name, run in runs.items():
-        run_sec = int(run["run_sec"] or 0)
-        run_fg = int(run["run_fg_sec"] or 0)
+        run_sec = max(0, int(run["run_sec"] or 0))
+        run_fg = max(0, int(run["run_fg_sec"] or 0))
+        running = max(run_sec, run_fg)
+        fg = min(run_fg, running)
+        bg = running - fg
         games.append({
             "game_name": name, "platform": run["platform"] or "",
             "process_name": run["process_name"] or "", "exe_path": run["exe_path"] or "",
-            "foreground_sec": 0, "background_sec": max(0, run_sec - run_fg), "running_sec": run_sec,
-            "open_sec": run_sec,
+            "foreground_sec": fg, "background_sec": bg, "running_sec": running,
+            "open_sec": running,
             "sessions": 0, "launches": int(run["launches"] or 0),
         })
     games.sort(key=lambda g: (-g["foreground_sec"], -g["running_sec"], g["game_name"]))
