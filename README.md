@@ -7,7 +7,7 @@
 <p align="center">记录你走过的每一步 —— Windows 电脑使用习惯记录与年度总结</p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/source-v0.4.6-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/source-v0.4.7-2c5364">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -18,9 +18,9 @@
 
 > **关于本项目 / About this project**
 >
-> **中文**：本页介绍「来时路」v0.4.6 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
+> **中文**：本页介绍「来时路」v0.4.7 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
 >
-> **English**: This page describes the v0.4.6 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **English**: This page describes the v0.4.7 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 
 > 自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。设置里可以查看数据位置、更改存档位置、一键重置并开一份新存档。
 
@@ -290,10 +290,10 @@ demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 
 ```bat
 python -m pip install pyinstaller pillow   :: 仅打包时需要
-python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.6-win64.zip
+python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.7-win64.zip
 ```
 
-`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.6），并生成 `release/SHA256SUMS.txt`。
+`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.7），并生成 `release/SHA256SUMS.txt`。
 
 ## 推到 GitHub
 

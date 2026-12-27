@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/source-v0.4.6-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/source-v0.4.7-2c5364">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -20,9 +20,9 @@
 
 > **About this project / 关于本项目**
 >
-> **EN** — This page describes the v0.4.6 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **EN** — This page describes the v0.4.7 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 >
-> **中文** — 本页介绍「来时路」v0.4.6 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
+> **中文** — 本页介绍「来时路」v0.4.7 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
 
 ## Features / 功能
 
@@ -261,10 +261,10 @@ demo/                       sample annual report generated from demo data
 
 ```bat
 python -m pip install pyinstaller pillow
-python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.4.6-win64.zip
+python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.4.7-win64.zip
 ```
 
-`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.4.6), and writes `release/SHA256SUMS.txt`.
+`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.4.7), and writes `release/SHA256SUMS.txt`.
 
 ## License / 许可
 
