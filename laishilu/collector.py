@@ -41,7 +41,7 @@ import threading
 import time
 
 from . import __app_name__, win32
-from .catalog import Resolved
+from .catalog import Resolved, is_generic_process
 
 log = logging.getLogger("laishilu.collector")
 
@@ -365,7 +365,13 @@ class Collector:
             self._close_idle_mark(now_i)
 
             fg = self.backend.get_foreground_info()
-            if int(fg.pid or 0) == os.getpid():
+            pid_i = int(fg.pid or 0)
+            previous = self.game_runs.get(pid_i)
+            if previous and self._game_process_changed(previous, fg.process_name, fg.exe_path):
+                # 前台轮询可能先于进程扫描发现 PID 被复用。先结算旧游戏，避免把
+                # 新会话挂在旧运行记录上，又在下一次扫描时把新会话一起关闭。
+                self._close_game_run(pid_i, now_i)
+            if pid_i == os.getpid():
                 # 「来时路」自身：照常记录（供主界面左下角「来时路自身」时长），
                 # 但用固定身份，所有统计 / 排行榜 / 最近记录 / 报告都通过 report.NOT_SELF_SQL 整体排除
                 res = Resolved(app_name=__app_name__, category="other", track=True)
@@ -384,7 +390,7 @@ class Collector:
             else:
                 title = (fg.window_title or "")[: self.max_title]
                 # 会话身份不含窗口标题：同一进程同一应用内标题变化（视频进度、未读数等）只更新标题，不拆会话
-                key = (int(fg.pid), fg.process_name, res.app_name, res.game_name or "")
+                key = (int(fg.pid), fg.process_name, fg.exe_path, res.app_name, res.game_name or "")
                 new_session = False
                 if self.session is not None and self.session["key"] == key:
                     if title != self.session.get("title"):
@@ -396,7 +402,6 @@ class Collector:
                     new_session = True
 
                 if res.game_name:
-                    pid_i = int(fg.pid)
                     run = self.game_runs.get(pid_i)
                     if run is None:
                         run = self._open_game_run(now_i, pid_i, fg.process_name, fg.exe_path,
@@ -417,11 +422,12 @@ class Collector:
     def _start_session(self, now: int, fg, title: str, res, key: tuple) -> None:
         event_id = self.storage.create_event(
             app_name=res.app_name, process_name=fg.process_name, pid=int(fg.pid or 0),
-            window_title=title, start_ts=now, category=res.category, game_name=res.game_name)
+            window_title=title, start_ts=now, category=res.category, game_name=res.game_name,
+            exe_path=fg.exe_path)
         self.session = {
             "id": event_id, "key": key, "start_ts": now, "title": title,
             "pid": int(fg.pid or 0),
-            "process_name": fg.process_name, "app_name": res.app_name,
+            "process_name": fg.process_name, "app_name": res.app_name, "exe_path": fg.exe_path,
             "category": res.category, "game_name": res.game_name,
         }
         if self._known_apps is not None:
@@ -464,16 +470,16 @@ class Collector:
         return True
 
     def _open_mark(self, kind: str, now: int, app_name: str, process_name: str, pid: int,
-                   category: str, start_ts: int | None = None) -> dict:
+                   category: str, start_ts: int | None = None, exe_path: str = "") -> dict:
         st = int(start_ts if start_ts is not None else now)
         st = min(st, int(now))
         mid = self.storage.create_mark(app_name, process_name, int(pid or 0), st, kind,
-                                       category or "other")
+                                       category or "other", exe_path=exe_path)
         if st < int(now):
             self.storage.update_mark(mid, now)
         return {"id": mid, "app_name": app_name, "process_name": process_name,
                 "pid": int(pid or 0), "category": category or "other",
-                "start_ts": st, "kind": kind}
+                "start_ts": st, "kind": kind, "exe_path": exe_path}
 
     def _close_mark(self, mark: dict, now: int) -> None:
         try:
@@ -503,7 +509,8 @@ class Collector:
         self._close_session_at(split)
         self._idle_mark = self._open_mark(
             "idle", now, s.get("app_name", ""), s.get("process_name", ""),
-            int(s.get("pid", 0)), s.get("category", "other"), start_ts=split)
+            int(s.get("pid", 0)), s.get("category", "other"), start_ts=split,
+            exe_path=s.get("exe_path", ""))
 
     def _close_idle_mark(self, now: int) -> None:
         m = self._idle_mark
@@ -530,6 +537,13 @@ class Collector:
             self._close_bg_key(key, now)
 
     # ------------------------------------------------------------ 游戏运行 / 后台进程扫描
+    @staticmethod
+    def _game_process_changed(run: dict, process_name: str, exe_path: str) -> bool:
+        """仅在新采样提供了不同的进程名或路径时，才判定相同 PID 已换了进程。"""
+        if process_name and process_name.lower() != run["process_name"].lower():
+            return True
+        return bool(exe_path and os.path.normcase(exe_path) != os.path.normcase(run["exe_path"] or ""))
+
     def _open_game_run(self, now: int, pid: int, process_name: str, exe_path: str,
                        game_name: str, platform: str) -> dict:
         self._add_game_dir(exe_path)
@@ -702,12 +716,15 @@ class Collector:
                 ent["procs"][nm.lower()] = (nm, path, [pid_i])
             else:
                 slot[2].append(pid_i)
+                if is_generic_process(nm) and slot[1].lower() != path.lower():
+                    # 同名多路径同时运行时，合并区间没有唯一的可重命名目标。
+                    ent["procs"][nm.lower()] = (nm, "", slot[2])
 
         # 3) 游戏运行（与之前一致）
         for pid in list(self.game_runs):
             run = self.game_runs[pid]
             info = alive_games.get(pid)
-            if info is None or info[0].lower() != run["process_name"].lower():
+            if info is None or self._game_process_changed(run, info[0], info[1]):
                 self._close_game_run(pid, now)
         for pid, (name, path, game_name, platform) in alive_games.items():
             if pid not in self.game_runs:
@@ -743,21 +760,26 @@ class Collector:
             # 记下这个软件各进程的 exe 路径（主界面最近记录 / 排行榜按进程名取图标，辅助进程也能找到）
             for nm_i, path_i, _pids in procs_map.values():
                 self._remember_path(nm_i, path_i, now)
-            if ak in self._bg_marks:
-                continue
             # 代表进程：优先有可见窗口的那个（名称 / 图标更贴近用户看到的程序）
             rep = None
             for nm_i, _p, pids in procs_map.values():
                 if any(pid in visible for pid in pids):
-                    rep = (nm_i, pids[0])
+                    rep = (nm_i, pids[0], _p)
                     break
             if rep is None:
                 nm_i, _p, pids = sorted(procs_map.values(), key=lambda v: str(v[0]).lower())[0]
-                rep = (nm_i, pids[0])
+                rep = (nm_i, pids[0], _p)
+            if ak in self._bg_marks:
+                old = self._bg_marks[ak]
+                if not (is_generic_process(rep[0]) or is_generic_process(old["process_name"])):
+                    continue
+                if old["exe_path"] == rep[2] and old["process_name"] == rep[0]:
+                    continue
+                self._close_bg_key(ak, now)
             if not self._can_mark(ent["app_name"], rep[0], None):
                 continue
             self._bg_marks[ak] = self._open_mark("background", now, ent["app_name"],
-                                                 rep[0], rep[1], ent["category"])
+                                                 rep[0], rep[1], ent["category"], exe_path=rep[2])
 
     # ------------------------------------------------------------ flush / pause / stop
     def _run_totals(self, run: dict, now: int) -> tuple[int, int, int]:
@@ -773,7 +795,9 @@ class Collector:
         return end, running, fg
 
     def _maybe_flush(self, now: int) -> None:
-        if (now - self._last_flush) >= self.flush_interval:
+        # 跨日首轮调度前推进所有进行中的区间，避免快照/预览漏掉午夜前的尾段。
+        if (now - self._last_flush >= self.flush_interval
+                or time.localtime(now)[:3] != time.localtime(self._last_flush)[:3]):
             self._flush_at(now)
 
     def _flush_at(self, now: int) -> None:

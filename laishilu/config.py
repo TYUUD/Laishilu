@@ -80,6 +80,8 @@ DEFAULT_CONFIG = {
     # ---- 校时 ----
     "timesync_interval_hours": 24,
     "timesync_timeout_sec": 5,
+    # 后台线程检查“是否到期”的频率；等待可被 shutdown 立即中断
+    "sync_check_interval_sec": 300,
     "ntp_servers": ["ntp.aliyun.com", "time.windows.com", "pool.ntp.org"],
     "https_time_urls": ["https://www.baidu.com", "https://www.qq.com"],
     # ---- 存储 ----

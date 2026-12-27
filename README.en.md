@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.4.5-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/source-v0.4.6-2c5364">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -20,31 +20,32 @@
 
 > **About this project / 关于本项目**
 >
-> **EN** — This is the current release (v0.4.5) of Laishilu (v0.1.0 was the first public release and stays archived). I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **EN** — This page describes the v0.4.6 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 >
-> **中文** — 这是「来时路」的当前版本 v0.4.5（首个公开版本 v0.1.0 已冻结存档）。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
+> **中文** — 本页介绍「来时路」v0.4.6 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
 
 ## Features / 功能
 
-- **In-app dashboard**: open the app to see what has already been recorded — active time, apps used, **app usage ranking**, a separate **games ranking**, category share, recent sessions, and hourly activity (rankings and recent sessions show each app's / game's real icon read from its exe and drawn as-is, with no frame or progress bar — every row is its own white card with a thin border, rounded corners and spacing between rows: icon on the left, two lines of text in the middle (name on top, category/platform tag or start time below) and the duration on the right; purely locally); each ranking shows Top 15, recent sessions show the latest 50 entries with exact duplicates merged, and a thin scrollbar appears at the side when a list overflows (mouse wheel or dragging the thumb both work); hovering a card tints its background slightly grey, and **right-clicking any card opens a card-style rename dialog** where you can give it a new name and pick a tag (a built-in one or your own custom tag; choosing "游戏" counts it in the games ranking) — the name and tag are saved to the local recognition list (`catalog_entries`, `source='user'`) and backfilled into history and all charts, and custom tags are kept so the next rename can pick them straight away; each ranking row shows **used time** (foreground, not idle) and **open time** (app running, including idle / background) on the right); switch between Today / This Week / This Month / This Year. Refreshes every 5 s while in the foreground, redrawing only the panels that changed; when the window is in the background it only records (no refresh) and refreshes immediately once when brought back to the foreground; a bottom "刷新" button refreshes manually at any time; keeps recording in the tray after the window is closed. Resizable and maximizable; layout adapts to window size and monitor DPI. All rounded cards, badges, dots, bars and check marks are drawn as GDI+ anti-aliased vector shapes; text uses GDI ClearType with a bundled Source Han Sans subset (Laishilu Sans, SIL OFL 1.1). The app does not rank itself — its own time appears only in a small pill at the bottom-left. Settings live in the **same window** (bottom "设置" button, top-right "← 返回主页面" to go back).
+- **In-app dashboard**: open the app to see what has already been recorded — active time, apps used, **app usage ranking**, a separate **games ranking**, category share, recent sessions, and hourly activity (rankings and recent sessions show each app's / game's real icon read from its exe and drawn as-is, with no frame or progress bar — every row is its own white card with a thin border, rounded corners and spacing between rows: icon on the left, two lines of text in the middle (name on top, category/platform tag or start time below) and the duration on the right; purely locally); each ranking shows Top 15, recent sessions show the latest 50 entries with exact duplicates merged, and a thin scrollbar appears at the side when a list overflows (mouse wheel or dragging the thumb both work); hovering a card tints its background slightly grey, and **right-click an identifiable entry to rename it** in a dialog where you can give it a new name and pick a tag (a built-in one or your own custom tag; choosing "游戏" counts it in the games ranking) — the name and tag are saved to the local recognition list and applied to matching history and charts, and custom tags are kept so the next rename can pick them straight away; each ranking row shows **used time** (foreground, not idle) and **open time** (app running, including idle / background) on the right); switch between Today / This Week / This Month / This Year. Refreshes every 5 s while in the foreground, redrawing only the panels that changed; when the window is in the background it only records (no refresh) and refreshes immediately once when brought back to the foreground; a bottom "刷新" button refreshes manually at any time; keeps recording in the tray after the window is closed. Resizable and maximizable; layout adapts to window size and monitor DPI. All rounded cards, badges, dots, bars and check marks are drawn as GDI+ anti-aliased vector shapes; text uses GDI ClearType with a bundled Source Han Sans subset (Laishilu Sans, SIL OFL 1.1). The app does not rank itself — its own time appears only in a small pill at the bottom-left. Settings live in the **same window** (bottom "设置" button, top-right "← 返回主页面" to go back).
 - **Tracks app usage**: foreground window polling (5 s by default) records how long each app was used, how many times it was opened, and its category (productivity / study / browsing / communication / entertainment / game / other); WorkBuddy, Adobe Photoshop / Illustrator and similar tools default to "生产力" (productivity).
 - **Only counts apps you actually understand**: shell components, IMEs, lock screen and background services are excluded; UWP apps are resolved to real names; File Explorer only counts folder windows.
+- **Renaming apps with shared process names** such as `launcher.exe` or `game.exe` updates only records with the same executable path. If a ranking combines multiple paths, right-click the specific entry in Recent Sessions. Database upgrades preserve the names and durations of older records with no path.
 - **Game detection**: foreground games are identified via `games.json` → catalog → local Steam/Epic manifests → built-in list → install path, and platform (Steam / Epic / WeGame / GOG / Xbox / Ubisoft / EA / standalone); background run time is recorded separately.
 - **Idle / lock / sleep are not used time**: idle > 5 min (configurable) goes to `idle_sec`; lock screen and sleep add no active time. If the idle / lock check API occasionally fails, the time is conservatively not counted as used time and a rate-limited warning is logged; recording continues automatically once the API recovers. While idle or locked the foreground app is still running, so the time is recorded as an **idle mark** (`usage_marks.kind = 'idle'`, starting from the moment input actually stopped) that counts toward **open time** only.
 - **Background running**: every 10 s running processes are scanned; apps that are not in the foreground are recorded as **background marks** (`usage_marks.kind = 'background'`), counted toward open time only. When the app returns to the foreground the mark ends and used time resumes. Only **user-recognizable software** gets background marks: apps that have been in the foreground before (QQ / WeChat / browsers / launchers…) or apps that currently own a visible window; driver services, system components and helper processes (e.g. `storedesktopextension.exe`, `win32-x64.exe`, `crashpad_handler.exe`, `WebView2`) are never recorded and never show up in recent sessions. Multiple processes of the same app (e.g. a launcher's main and helper processes) are merged into a single background mark, so open time is never double-counted; helper components inside a game's install directory (embedded browser, anti-cheat, crash reporter…) are treated as part of the game and never recorded on their own. Games keep using `game_runs` for background run time; the app itself never writes marks.
 - **Used time vs open time**: used time = foreground and not idle; open time = used time + idle marks + background marks. Both are shown in the ranking rows, the annual report's app table has an "开启时长" column, and the "空闲未计入" KPI includes idle marks.
 - Recent sessions list idle / background marks as separate rows (time range + amber "挂机" or grey "后台" tag, not counted as used time).
-- **Time sync**: on startup and every 24 h, calibrates its own clock baseline via NTP → HTTPS → local clock fallback (never changes the Windows system clock); results go to `sync_log`. Durations are driven by the monotonic clock, so a backward jump, forward jump or time-sync offset change never alters accumulated time; ongoing intervals are shifted onto the new timeline as a whole.
+- **Time sync**: calibrates its own clock baseline on startup via NTP → HTTPS → local clock fallback, then checks every 5 minutes whether another sync is due (never changes the Windows system clock); results go to `sync_log`. Durations are driven by the monotonic clock, so a backward jump, forward jump or time-sync offset change never alters accumulated time; ongoing intervals are shifted onto the new timeline as a whole.
 - **Annual summary**: preview on Dec 31 00:00 (through Dec 30) and full report on Jan 1 00:05; missed runs are generated on the next launch; **existing reports are never overwritten**.
 - **Auto archiving & backups**: a read-only full-DB snapshot `archive/usage_YYYY.db` is created on the first run of a new year; daily gzip backups of `usage.db` are kept (14 by default). In Settings you can **reset data**: the old records are archived as a read-only new archive (its full path is shown), then recording restarts from an empty database; the **archive folder** can be changed to any folder.
-- **Catalog sync every 30 days**: downloads a public catalog and backfills previously unknown records; optionally uploads deduplicated unknown process names only (the request body contains nothing but process names).
+- **Catalog sync every 30 days**: a background thread checks the due status after startup, downloads a public catalog and backfills previously unknown records; optionally uploads deduplicated unknown process names only (the request body contains nothing but process names).
 - **Autostart asks first, never silently enabled**: on first launch a dialog explains autostart and asks Yes / No with **"否" (No) highlighted by default**; it can be toggled anytime in Settings or from the tray menu.
 
 ## Quick start / 快速开始
 
 ### Option 1: use the packaged exe (recommended) / 方式一：直接用打包好的 exe
 
-1. Download `Laishilu-v0.4.5-win64.zip` from Releases and extract it; put the exe in a fixed folder (e.g. `D:\Laishilu\`) and run it. If you move the exe later, re-save the autostart setting in Settings. / 下载 Release 里的压缩包并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行；之后移动 exe 需在设置里重新保存一次开机自启。
+1. Download the Windows ZIP from [Releases](https://github.com/TYUUD/Laishilu/releases) and extract it; put the exe in a fixed folder (e.g. `D:\Laishilu\`) and run it. If you move the exe later, re-save the autostart setting in Settings. / 下载 Release 里的压缩包并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行；之后移动 exe 需在设置里重新保存一次开机自启。
 2. Double-click `来时路.exe` — no installer, no console window; the **in-app dashboard** opens with your recorded data. / 双击 `来时路.exe`，无安装向导、无控制台窗口，直接打开软件内主界面。
 3. On first launch a prompt explains "start automatically with Windows" and asks Yes / No, with **"否" (No) highlighted by default**. Only choosing Yes writes the current-user Run key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, no admin required). / 首次启动会弹窗询问是否开机自启，默认高亮「否」；选「是」才写入当前用户启动项，无需管理员权限。
 4. Change it anytime in the Settings page (bottom "设置" button) or tray right-click → "设置…".
@@ -102,7 +103,7 @@ python run.py --tick-once         :: collect + schedule once, then exit
 python -m laishilu.install        :: register autostart
 python -m laishilu.install --status
 python -m laishilu.install --uninstall
-python tests/acceptance.py        :: run acceptance tests (FR-01 ~ FR-18)
+python tests/acceptance.py        :: run acceptance tests (FR-01 ~ FR-24)
 ```
 
 ## Data directory / 数据目录
@@ -162,6 +163,7 @@ Typical footprint: roughly 10–30 MB of database per year, around 100 MB of dai
 | `extra_exclude_path_contains` | [] | ignore processes whose path contains these substrings |
 | `backup_retention` / `backup_gzip` | 14 / true | backups kept / gzip compression |
 | `timesync_interval_hours` | 24 | time sync interval |
+| `sync_check_interval_sec` | 300 | background check interval for time/catalog sync due status (seconds) |
 | `ntp_servers` / `https_time_urls` | Aliyun NTP, Windows NTP, pool; Baidu, Tencent | time sources |
 | `catalog_sync_interval_days` | 30 | online catalog sync interval |
 | `catalog_url` | "" | public catalog JSON URL (download only) |
@@ -181,7 +183,7 @@ Keys are process names (case-insensitive); values are a game name or `{name, pla
 
 ## Online catalog sync (privacy) / 识别库在线同步（隐私说明）
 
-Every 30 days (`catalog_sync_interval_days`) on startup; network errors or timeouts are skipped silently and logged to `sync_log`, never blocking startup:
+Every 30 days (`catalog_sync_interval_days`), a background thread checks whether catalog sync is due; network errors or timeouts are skipped silently and logged to `sync_log`, never blocking startup. The wait is interruptible during shutdown:
 
 1. **Download catalog** (`catalog_url`): `GET` returns JSON such as `{"entries": {"mysterytool.exe": {"name": "Mystery Tool", "category": "work"}}}`, merged into `catalog_entries`.
 2. **Upload unknown process names** (`lookup_url`, optional): takes unrecognized rows from `usage_events` where `app_name == process_name`, deduplicates and `POST`s `{"client": "Laishilu/0.1", "processes": ["MysteryTool.exe"]}`. The response may use `{"results": {...}}`, `{"entries": {...}}` or a flat dictionary. **Only process names are sent** — no window titles, durations, paths or any usage records.
@@ -195,11 +197,12 @@ Every 30 days (`catalog_sync_interval_days`) on startup; network errors or timeo
 - Never shows save dialogs, never changes the Windows system clock, never asks for admin rights (only writes HKCU Run).
 - **Never enables autostart silently**: first launch only asks (default "否").
 - Never overwrites existing annual reports or archives.
+- If the process name is unavailable, activity still uses the generic label “Unrecognized app”. Window titles remain local database fields and are excluded from the dashboard and reports.
 - Runtime uses the Python standard library only — zero third-party runtime dependencies.
 
 ## Acceptance tests / 验收
 
-`python tests/acceptance.py` runs FR-01 ~ FR-18, all passing. Tests use injectable fake clocks, fake Win32 backends and temporary data directories, so they do not modify real system settings; tray and dashboard tests create real windows and close them immediately.
+`python tests/acceptance.py` runs FR-01 ~ FR-24, all passing. Tests use injectable fake clocks, fake Win32 backends and temporary data directories, so they do not modify real system settings; tray and dashboard tests create real windows and close them immediately.
 
 | ID | Item | ID | Item |
 |---|---|---|---|
@@ -213,6 +216,12 @@ Every 30 days (`catalog_sync_interval_days`) on startup; network errors or timeo
 | FR-15 | Dashboard data, ranges, buttons (refresh / data folder / settings), foreground-only refresh with immediate refresh when activated, manual refresh, idle / background mark rows, open time, resizable layout, GDI+ vector anti-aliasing, bundled font, self excluded, games ranking, app icons, frame cache redrawing only changed panels; Top 15 rankings and 50 recent entries with dedupe and scrollbar (wheel + draggable thumb), hover tint, right-click rename (card-style dialog: built-in or custom tags, backfilling history, custom tags persisted), soft pre-mixed opaque shadows | FR-16 | Settings page: data location, archive location, reset data with archive path, font size (S/M/L, default M) |
 | FR-17 | Time-accounting accuracy and fault tolerance: unified settlement of game foreground slices on idle / switch / lock / pause-resume, `usage_events` and `game_runs` agree, foreground + background = total run time; clock jumps and time-sync offset changes never shrink or inflate accumulated time; idle / lock API failures handled conservatively and logged | | |
 | FR-18 | Custom rename is path-scoped: generic process names such as `launcher.exe` / `game.exe` only apply to the exact exe path, so same-named programs in other folders are never misidentified (non-generic names keep global mapping) | | |
+| FR-19 | Yearly archives retry one year at a time after failure and never overwrite completed archives | | |
+| FR-20 | Cross-day, month and year ranges use interval intersections, game launches are not double-counted, and legacy seconds are preserved | | |
+| FR-21 | Game ranking uses foreground play time, while background-only games show 0 seconds of use | | |
+| FR-22 | Missing process names use a generic display label, so window titles stay out of the dashboard and annual reports | | |
+| FR-23 | Time and catalog sync checks repeat in the background and stop promptly on shutdown | | |
+| FR-24 | Failed tray icon registration retries without blocking and cancels its timer on success or exit | | |
 
 ## Project structure / 目录结构
 
@@ -244,7 +253,7 @@ laishilu/
   app.py                    service wiring and CLI entry
   install.py                autostart registration (HKCU Run)
   seed.py                   demo data generators
-tests/acceptance.py         FR-01 ~ FR-18 acceptance tests
+tests/acceptance.py         FR-01 ~ FR-24 acceptance tests
 demo/                       sample annual report generated from demo data
 ```
 
@@ -252,10 +261,10 @@ demo/                       sample annual report generated from demo data
 
 ```bat
 python -m pip install pyinstaller pillow
-python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.4.5-win64.zip
+python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.4.6-win64.zip
 ```
 
-`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.4.5), and writes `release/SHA256SUMS.txt`.
+`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.4.6), and writes `release/SHA256SUMS.txt`.
 
 ## License / 许可
 

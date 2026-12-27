@@ -56,13 +56,13 @@ def setup_logging(config: Config) -> None:
 
 
 class LaishiluApp:
-    """常驻服务：采集线程 + 调度线程 + 启动时后台校时/识别库同步。"""
+    """常驻服务，后台执行采集、调度以及定期校时和识别库同步。"""
 
     def __init__(self, config: Config, backend=None):
         self.config = config
         self.storage = Storage(config.db_path, config)
         self.timesync = TimeSync(db_path=config.db_path, config=config)
-        self.catalog = Catalog(config, db_path=config.db_path)
+        self.catalog = Catalog(config, db_path=config.db_path, storage=self.storage)
         self.collector = Collector(config, self.timesync, self.storage, self.catalog, backend=backend)
         self.scheduler = Scheduler(config, self.timesync, self.storage)
         self._stop = threading.Event()
@@ -174,19 +174,35 @@ class LaishiluApp:
         self._sync_thread.start()
 
     def _background_sync(self) -> None:
-        """启动时联网校时 + 识别库同步（各自失败互不影响）。"""
-        try:
-            result = self.timesync.maybe_sync()
-            if result is not None:
-                log.info("time sync: ok=%s source=%s offset=%.2fs", result.ok, result.source, result.offset_sec)
-        except Exception:  # noqa: BLE001
-            log.exception("time sync failed")
-        try:
-            summary = self.catalog.sync(now=self.timesync.now())
-            if summary is not None:
-                log.info("catalog sync: %s", summary.get("detail"))
-        except Exception:  # noqa: BLE001
-            log.exception("catalog sync failed")
+        """可中断地定期检查联网校时和识别库同步。
+
+        ``maybe_sync`` / ``Catalog.sync`` 自己负责判断是否到期。线程只做轻量的
+        周期检查，并使用 ``Event.wait``，所以退出时不会被长时间 sleep 卡住。
+        两项同步彼此隔离，单项失败不会阻断下一轮。
+        """
+        while not self._stop.is_set():
+            try:
+                result = self.timesync.maybe_sync()
+                if result is not None:
+                    log.info("time sync: ok=%s source=%s offset=%.2fs",
+                             result.ok, result.source, result.offset_sec)
+            except Exception:  # noqa: BLE001
+                log.exception("time sync failed")
+            if self._stop.is_set():
+                break
+            try:
+                summary = self.catalog.sync(now=self.timesync.now())
+                if summary is not None:
+                    log.info("catalog sync: %s", summary.get("detail"))
+            except Exception:  # noqa: BLE001
+                log.exception("catalog sync failed")
+            try:
+                delay = float(self.config.get("sync_check_interval_sec", 300) or 300)
+            except (TypeError, ValueError):
+                delay = 300.0
+            delay = min(3600.0, max(5.0, delay))
+            if self._stop.wait(delay):
+                break
 
     def _service_loop(self) -> None:
         last_sched = 0.0

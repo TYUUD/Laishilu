@@ -7,7 +7,7 @@
 <p align="center">记录你走过的每一步 —— Windows 电脑使用习惯记录与年度总结</p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.4.5-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/source-v0.4.6-2c5364">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -18,9 +18,9 @@
 
 > **关于本项目 / About this project**
 >
-> **中文**：这是「来时路」的当前版本 v0.4.5（首个公开版本 v0.1.0 已冻结存档）。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
+> **中文**：本页介绍「来时路」v0.4.6 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
 >
-> **English**: This is the current release (v0.4.5) of Laishilu (v0.1.0 was the first public release and stays archived). The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **English**: This page describes the v0.4.6 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 
 > 自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。设置里可以查看数据位置、更改存档位置、一键重置并开一份新存档。
 
@@ -29,19 +29,21 @@
 - **软件内主界面**：打开软件就能看到已记录的数据——活跃时长、使用过的软件、**软件使用排行**、独立的**游戏排行榜**、分类占比、最近记录、活跃时段分布，排行榜与最近记录行首显示软件 / 游戏真实图标（直接读取 exe 内嵌图标，按原图形状显示、不套框，每行一张独立小卡片，纯本地）；软件使用排行与游戏排行榜各显示 Top 15，最近记录显示所选区间内最新 50 条并自动合并完全重复的记录，列表放不下时右侧出现滚动条（鼠标滚轮 / 拖动滑块均可滚动查看）；鼠标停在任意卡片上时卡片底色微微变灰，**在卡片上点右键可以重命名并选择标签**（内置标签或新建自己的标签，选「游戏」即计入游戏排行榜），新名字与标签写入本地识别名单并回填历史记录，新建的标签会保存下来、下次重命名时可直接选用；排行榜每行右侧同时显示**使用时长**（前台在用）与**开启时长**（软件开着，含挂机 / 后台）；支持「今日 / 本周 / 本月 / 今年」切换，前台每 5 秒自动刷新（只重绘有变化的面板；在后台只记录不刷新，切回前台立刻刷新一次），底部有「刷新」按钮可手动立即刷新，关掉窗口后继续在托盘安静记录。窗口可自由拖拽缩放 / 最大化，布局随窗口尺寸与显示器 DPI 自适应；所有圆角卡片、徽标、圆点、柱状图、勾选标记都用 GDI+ 矢量抗锯齿路径直接绘制（任意尺寸重绘都清晰），文本用 GDI ClearType 渲染并内置思源黑体（Laishilu Sans，SIL OFL 1.1）。「来时路」自身不计入任何统计与排行榜，只在左下角单独显示自身时长。**设置页整合在主界面同一个窗口内**，点底部「设置」切换，右上角「← 返回主页面」。
 - **记录软件使用时长**：前台窗口轮询（默认 5 秒），记下每个软件用了多久、开了多少次、分到哪类（生产力 / 学习 / 浏览 / 通讯 / 影音娱乐 / 游戏 / 其他）；WorkBuddy、Adobe Photoshop / Illustrator 等默认归「生产力」。
 - **只统计你认识的软件**：系统壳组件、输入法、锁屏、后台服务默认不统计；UWP 应用还原成真实名称；文件资源管理器只算文件夹窗口。
+- **同名程序改名**时，`launcher.exe`、`game.exe` 等通用进程只回填路径一致的记录。若排行榜合并了多个路径，请在「最近记录」中右键选择目标程序。旧库会自动升级，缺少路径的旧记录保留原名和时长。
 - **游戏识别**：前台游戏按「`games.json` → 识别目录 → Steam/Epic 本地清单 → 内置名单 → 安装路径」识别游戏名和平台（Steam / Epic / WeGame / GOG / Xbox / Ubisoft / EA / 独立），并额外记录游戏**后台运行时长**。认不出的新游戏 / 软件，可以在主界面卡片上右键重命名并归类（选内置标签或新建标签），写入本地识别名单，历史记录一并回填。
 - **空闲 / 锁屏 / 睡眠不计活跃**：空闲超过 5 分钟（可配）的时段记入 `idle_sec`，锁屏和睡眠不产生活跃时长；空闲 / 锁屏检测接口偶发读取失败时保守地不计入使用时长并记录日志，接口恢复后自动继续。
-- **联网校时**：启动时和每 24 小时按 NTP → HTTPS → 本机时钟顺序校准时间基准（只校准本工具，不改 Windows 系统时间），结果写入 `sync_log`。计时由单调时钟驱动，系统时间回拨、前跳或校时偏移变化不会改变已累计时长，进行中的区间会整体平移到新的时间轴。
+- **联网校时**：启动时按 NTP → HTTPS → 本机时钟顺序校准时间基准，后台每 5 分钟检查一次是否到期（只校准本工具，不改 Windows 系统时间），结果写入 `sync_log`。计时由单调时钟驱动，系统时间回拨、前跳或校时偏移变化不会改变已累计时长，进行中的区间会整体平移到新的时间轴。
 - **年度总结自动生成**：12/31 00:00 生成截至 12/30 的预览版，次年 1/1 00:05 生成全年完整版；到点没开机则下次启动自动补生成；**已有报告绝不覆盖**。
 - **自动归档与备份**：跨年首次运行自动生成只读整库快照 `archive/usage_YYYY.db`；每天自动 gzip 备份 `usage.db`，保留最近 14 份。设置里可随时**重置数据**：旧记录归档为只读新存档并显示存档路径，然后从空白重新记录；**存档位置**也可自定义（默认在数据目录下，不在安装目录里）。
-- **识别库每 30 天在线同步**：下载公开目录、回填历史未识别记录；可选上传去重后的未知进程名（请求体只有进程名）。
+- **识别库每 30 天在线同步**：启动后由后台线程定期检查到期状态，下载公开目录、回填历史未识别记录；可选上传去重后的未知进程名（请求体只有进程名）。
+- **窗口标题保护**：进程名暂时缺失时仍记录活动，但使用固定的「未识别应用」展示名，窗口标题只留在本机数据库，不进入主界面或年度报告。
 - **开机自启先询问，绝不偷偷开启**：首次启动弹出提示说明会开机启动，询问「是 / 否」，**默认高亮「否」**；主界面「设置」页或托盘右键「设置…」里可随时开关并查看对应说明。
 
 ## 快速开始
 
 ### 方式一：直接用打包好的 exe（推荐）
 
-1. 下载 Release 里的 `Laishilu-v0.4.5-win64.zip` 并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
+1. 从 [Releases](https://github.com/TYUUD/Laishilu/releases) 下载已发布版本的 Windows 压缩包并解压，把 exe 放到固定目录（例如 `D:\Laishilu\`）再运行——之后移动 exe 需要在设置里重新保存一次开机自启；
 2. 双击 `来时路.exe` —— 没有安装向导、没有控制台窗口，启动后直接打开**软件内主界面**，看到已经记录的数据；
 3. **首次运行会弹出提示**：说明「随 Windows 开机自动启动」的含义并询问是 / 否，**默认按钮是「否」（高亮）**，直接回车不会误开。选「是」才写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员）；选「否」则什么都不改，下次启动不再重复询问；
 4. 之后在主界面底部「设置」或托盘右键 →「设置…」里随时可以修改（设置页在主界面同一个窗口内，右上角「← 返回主页面」，见下图）。
@@ -121,7 +123,7 @@ python -m laishilu.install
 python -m laishilu.install --status
 python -m laishilu.install --uninstall
 
-:: 跑验收（FR-01 ~ FR-18）
+:: 跑验收（FR-01 ~ FR-24）
 python tests/acceptance.py
 ```
 
@@ -186,6 +188,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 | `extra_exclude_path_contains` | [] | 路径包含这些片段的进程不统计 |
 | `backup_retention` / `backup_gzip` | 14 / true | 备份保留份数 / 压缩 |
 | `timesync_interval_hours` | 24 | 校时间隔 |
+| `sync_check_interval_sec` | 300 | 后台检查校时 / 识别库到期状态的间隔（秒） |
 | `ntp_servers` / `https_time_urls` | 阿里 NTP、Windows NTP、pool；百度、腾讯 | 校时源 |
 | `catalog_sync_interval_days` | 30 | 识别库在线同步间隔 |
 | `catalog_url` | "" | 公开识别目录 JSON 地址（只下载，不带本机数据） |
@@ -205,7 +208,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 
 ## 识别库在线同步（隐私说明）
 
-每 30 天（`catalog_sync_interval_days`）在启动时执行一次，断网/超时/报错一律静默跳过并记 `sync_log`，不阻塞启动：
+每 30 天（`catalog_sync_interval_days`）由后台线程定期检查一次，断网/超时/报错一律静默跳过并记 `sync_log`，不阻塞启动；停止程序时等待可立即中断：
 
 1. **下载目录**（`catalog_url`）：`GET` 返回 JSON，例如
    `{"entries": {"mysterytool.exe": {"name": "神秘工具", "category": "work"}}}`，合并进 `catalog_entries`。
@@ -226,7 +229,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 
 ## 验收
 
-`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-18，全部通过。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与主界面（含设置页）用例会真实创建窗口后立即关闭。
+`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-24，全部通过。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与主界面（含设置页）用例会真实创建窗口后立即关闭。
 
 | 编号 | 验收项 | 编号 | 验收项 |
 |---|---|---|---|
@@ -240,6 +243,12 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 | FR-15 | 主界面展示已记录数据、区间切换、按钮（刷新 / 数据目录 / 设置）与前后台刷新（后台只记录不刷新，切前台立刻刷新）、手动刷新、挂机 / 后台标记行、开启时长；可缩放自适应布局、GDI+ 矢量抗锯齿、内置思源黑体、排除自身、游戏排行榜、软件图标显示；离屏帧缓存只重绘变化面板；软件 / 游戏排行 Top 15 与最近记录 50 条的去重与滚动（滚轮 + 可拖动滑块）、卡片悬停灰底、右键重命名（卡片风格弹窗：可选内置标签或新建标签并回填历史、自定义标签持久保存）、预混不透明柔和阴影 | FR-16 | 设置页（整合在主界面窗口内）：数据位置显示与打开、存档位置可更改、重置数据（提示新存档路径并归档为只读新存档）、字体大小可调（小/中/大，默认中） |
 | FR-17 | 时间统计准确性与异常容错：游戏空闲 / 切窗口 / 锁屏 / 暂停恢复时统一结算前台时间片、`usage_events` 与 `game_runs` 口径一致、前台 + 后台 = 总运行；系统时钟前后跳变与校时偏移不增减已累计时长；空闲 / 锁屏接口失败保守处理并记日志 | | |
 | FR-18 | 自定义重命名按路径限定：`launcher.exe` / `game.exe` 等通用进程名只对具体 exe 路径生效，同名不同路径的程序互不误认（非通用名保持全局识别） | | |
+| FR-19 | 年度归档失败后逐年重试，跨重启续传且不覆盖已完成的存档 | | |
+| FR-20 | 跨日、月、年按交集统计，游戏不重复计启动，旧记录分段不丢秒 | | |
+| FR-21 | 游戏榜按前台时长排名，纯后台游戏的使用时长显示为 0 | | |
+| FR-22 | 进程名缺失时使用通用展示名，窗口标题不进入主界面或年度报告 | | |
+| FR-23 | 后台校时与识别库同步定期检查，停止时可中断等待 | | |
+| FR-24 | 托盘图标添加失败后非阻塞重试，成功或退出时清理定时器 | | |
 
 ## 目录结构
 
@@ -273,7 +282,7 @@ laishilu/
   app.py                    服务组装 + 命令行入口
   install.py                开机自启注册/注销（HKCU Run）
   seed.py                   示例假数据 + 整年演示数据生成器
-tests/acceptance.py         FR-01 ~ FR-18 验收脚本
+tests/acceptance.py         FR-01 ~ FR-24 验收脚本
 demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 ```
 
@@ -281,14 +290,14 @@ demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 
 ```bat
 python -m pip install pyinstaller pillow   :: 仅打包时需要
-python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.5-win64.zip
+python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.6-win64.zip
 ```
 
-`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.5），并生成 `release/SHA256SUMS.txt`。
+`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.6），并生成 `release/SHA256SUMS.txt`。
 
 ## 推到 GitHub
 
-本仓库已托管在 GitHub：[TYUUD/Laishilu](https://github.com/TYUUD/Laishilu)，发布页：[Releases](https://github.com/TYUUD/Laishilu/releases)（当前最新 `v0.4.5`；`v0.2.0` / `v0.1.0` 作为历史版本保留）。
+本仓库已托管在 GitHub：[TYUUD/Laishilu](https://github.com/TYUUD/Laishilu)，发布页：[Releases](https://github.com/TYUUD/Laishilu/releases)。
 
 发新版本的步骤：
 

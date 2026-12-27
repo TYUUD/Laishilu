@@ -9,19 +9,33 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __app_name__
+from . import db as _db
+from .catalog import GENERIC_PROCESS_NAMES, UNKNOWN_APP_NAME, is_generic_process
 from . import taxonomy as _taxonomy
 from .config import CATEGORIES
 
 # 「来时路」自身的记录不进入任何统计 / 排行榜（主界面只在角落单独展示自身时长）
 SELF_MATCH_SQL = (
     "(COALESCE(process_name, '') IN ('来时路.exe', 'Laishilu.exe', 'laishilu.exe') "
-    "OR COALESCE(app_name, '') LIKE '来时路%')"
+    "OR app_name = '来时路' OR (TRIM(process_name) != '' AND app_name LIKE '来时路%'))"
 )
 NOT_SELF_SQL = f"AND NOT {SELF_MATCH_SQL}"
 
 CAT_COLORS = _taxonomy.CATEGORY_COLORS
 WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 GAME_COLOR = "#8b5cf6"
+
+
+def safe_app_name(app_name, process_name: str = "") -> str:
+    """返回可展示的应用名。
+
+    旧版本在进程名为空时可能把窗口标题写进 ``app_name``。这类历史行仍应计入
+    时长，但不能把标题当作应用名显示在主界面或报告里。
+    """
+    name = str(app_name or "").strip()
+    if not str(process_name or "").strip():
+        return UNKNOWN_APP_NAME if name else ""
+    return name
 
 
 def esc(value) -> str:
@@ -55,79 +69,162 @@ def local_date_str(ts: int) -> str:
 
 
 # ---------------------------------------------------------------- 聚合
+def _portion_sql(column: str) -> str:
+    """?1、?2 为查询起止。对旧数据按两端累计值之差分摊，避免跨界舍入丢秒。"""
+    return f"""CASE
+        WHEN start_ts >= ?1 AND COALESCE(end_ts, start_ts) <= ?2 THEN {column}
+        WHEN end_ts > start_ts THEN
+            {column} * (MIN(end_ts, ?2) - start_ts) / (end_ts - start_ts)
+          - {column} * (MAX(start_ts, ?1) - start_ts) / (end_ts - start_ts)
+        ELSE 0 END"""
+
+
+# 旧记录可能以窗口标题作为应用名。先替换再计数、分组和取前 15 名，保留自身的固定名称。
+DISPLAY_NAMES_SQL = f"""
+    CASE WHEN TRIM(process_name) = '' AND app_name != '{__app_name__}'
+         THEN '{UNKNOWN_APP_NAME}' ELSE app_name END AS app_name,
+    CASE WHEN TRIM(process_name) = '' AND game_name IS NOT NULL
+         THEN '{UNKNOWN_APP_NAME}' ELSE game_name END AS game_name"""
+
+
+def events_with_paths(conn=None):
+    """按交集读取前台会话。未迁移的 v2 快照没有路径列，直接返回空值。"""
+    path = "exe_path" if conn is not None and _db.has_exe_path(conn, "usage_events") else "NULL"
+    return f"""(
+        SELECT id, {DISPLAY_NAMES_SQL}, process_name, category, {path} AS exe_path,
+               MAX(start_ts, ?1) AS start_ts, MIN(COALESCE(end_ts, start_ts), ?2) AS end_ts,
+               {_portion_sql('duration_sec')} AS duration_sec,
+               {_portion_sql('idle_sec')} AS idle_sec
+        FROM usage_events
+        WHERE start_ts < ?2 AND (start_ts >= ?1 OR end_ts > ?1)
+    )"""
+
+
+EVENTS_SQL = events_with_paths()
+
+
+def marks_with_paths(conn):
+    """后台和挂机标记与前台会话共用展示名及时间边界。"""
+    path = "exe_path" if _db.has_exe_path(conn, "usage_marks") else "NULL"
+    return f"""(
+        SELECT id, {DISPLAY_NAMES_SQL}, process_name, category, {path} AS exe_path, kind,
+               MAX(start_ts, ?1) AS start_ts, MIN(end_ts, ?2) AS end_ts
+        FROM usage_marks
+        WHERE start_ts < ?2 AND end_ts > ?1 AND end_ts > start_ts
+    )"""
+
+
+# 前两个参数为查询区间。混合进程中优先返回通用进程名，避免右键按普通进程名全局改名。
+_GENERIC_NAMES = tuple(sorted(GENERIC_PROCESS_NAMES))
+_GENERIC_PARAMS = ", ".join(f"?{i}" for i in range(3, 3 + len(_GENERIC_NAMES)))
+_PATH_SQL = "REPLACE(COALESCE(exe_path, ''), '/', char(92)) COLLATE NOCASE"
+RANK_IDENTITY_SQL = f"""
+    COALESCE(MAX(CASE WHEN LOWER(process_name) IN ({_GENERIC_PARAMS}) THEN process_name END),
+             MAX(process_name)) AS process_name,
+    CASE WHEN MIN({_PATH_SQL}) = MAX({_PATH_SQL}) THEN MAX(exe_path) END AS exe_path"""
+
+
+def _rank_identity(primary, secondary=None) -> tuple[str, str]:
+    """合并前台和运行记录时，通用进程必须在两侧都能确定同一路径。"""
+    proc, path = primary["process_name"] or "", primary["exe_path"] or ""
+    if secondary is None:
+        return proc, path
+    other = secondary["process_name"] or ""
+    if is_generic_process(proc) or is_generic_process(other):
+        if (proc.lower() != other.lower()
+                or path.replace("/", "\\").lower() != (secondary["exe_path"] or "").replace("/", "\\").lower()):
+            return (proc if is_generic_process(proc) else other), ""
+    return proc or other, path
+
+
+def _activity_buckets(conn, rng):
+    """按本地时间逐小时切分，跨午夜、月末和年末都按实际占用秒数归属。"""
+    monthly, hourly, weekday = [0] * 12, [0] * 24, [0] * 7
+    daily = {}
+    # 每个分界都从原始起点计算累计值，不能把已取整的区间秒数再按比例切一次。
+    for start, end, duration in conn.execute(
+            f"SELECT start_ts, end_ts, duration_sec FROM usage_events "
+            f"WHERE start_ts < ?2 AND end_ts > ?1 AND end_ts > start_ts AND duration_sec > 0 "
+            f"{NOT_SELF_SQL}", rng):
+        pos, limit = max(start, rng[0]), min(end, rng[1])
+        used = duration * (pos - start) // (end - start)
+        while pos < limit:
+            lt = time.localtime(pos)
+            stop = min(limit, pos + 3600 - lt.tm_min * 60 - lt.tm_sec)
+            cumulative = duration * (stop - start) // (end - start)
+            sec = cumulative - used
+            if sec:
+                day = (lt.tm_year, lt.tm_mon, lt.tm_mday)
+                daily[day] = daily.get(day, 0) + sec
+                monthly[lt.tm_mon - 1] += sec
+                weekday[lt.tm_wday] += sec
+                hourly[lt.tm_hour] += sec
+            pos, used = stop, cumulative
+    peak = max(daily, key=daily.get, default=None)
+    return monthly, hourly, weekday, len(daily), (
+        "%04d-%02d-%02d" % peak if peak else None), daily.get(peak, 0)
+
+
 def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> dict:
-    """统计 [start_ts, end_ts) 区间内的所有指标（按 start_ts 归属）。"""
+    """统计半开区间 [start_ts, end_ts) 中的使用时间和开启时间。"""
     rng = (int(start_ts), int(end_ts))
-    where = "WHERE start_ts >= ? AND start_ts < ?"
     _custom = _taxonomy.load_custom(conn)
     cat_labels = _taxonomy.labels(_custom)
     cat_colors = _taxonomy.colors(_custom)
 
     # 挂机 / 后台标记区间（usage_marks）：只算「开启时长」，不算使用（活跃）时长
+    rank_params = rng + _GENERIC_NAMES
     mark_rows = conn.execute(
-        f"SELECT app_name, kind, "
-        f"SUM(MAX(0, MIN(COALESCE(end_ts, start_ts), ?) - MAX(start_ts, ?))) AS sec "
-        f"FROM usage_marks WHERE start_ts < ? AND COALESCE(end_ts, start_ts) > ? "
-        f"AND NOT {SELF_MATCH_SQL} GROUP BY app_name, kind",
-        (int(end_ts), int(start_ts), int(end_ts), int(start_ts))).fetchall()
-    marks_by_app: dict[str, dict] = {}
-    idle_mark_sec = 0
-    for r in mark_rows:
-        sec = int(r["sec"] or 0)
-        kind = r["kind"]
-        if kind == "idle":
-            idle_mark_sec += sec
-        marks_by_app.setdefault(r["app_name"], {})[kind] = marks_by_app.get(r["app_name"], {}).get(kind, 0) + sec
+        f"SELECT app_name, {RANK_IDENTITY_SQL}, "
+        "SUM(CASE WHEN kind = 'idle' THEN end_ts - start_ts ELSE 0 END) AS idle, "
+        "SUM(CASE WHEN kind = 'background' THEN end_ts - start_ts ELSE 0 END) AS background "
+        f"FROM {marks_with_paths(conn)} WHERE NOT {SELF_MATCH_SQL} GROUP BY app_name", rank_params)
+    marks_by_app = {r["app_name"]: r for r in mark_rows}
 
     k = conn.execute(
         f"SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_sec),0) AS active_sec, "
         f"COALESCE(SUM(idle_sec),0) AS idle_sec, "
         f"COUNT(DISTINCT CASE WHEN game_name IS NULL THEN app_name END) AS app_count, "
         f"COUNT(DISTINCT game_name) AS game_count, "
-        f"COUNT(DISTINCT date(start_ts, 'unixepoch', 'localtime')) AS active_days "
-        f"FROM usage_events {where} {NOT_SELF_SQL}", rng).fetchone()
-    game_sec = conn.execute(
-        f"SELECT COALESCE(SUM(duration_sec),0) FROM usage_events {where} AND game_name IS NOT NULL "
-        f"{NOT_SELF_SQL}", rng).fetchone()[0]
+        f"SUM(CASE WHEN game_name IS NOT NULL THEN duration_sec ELSE 0 END) AS game_sec "
+        f"FROM {EVENTS_SQL} WHERE NOT {SELF_MATCH_SQL}", rng).fetchone()
 
     # 区间自然天数
     first_day = datetime.fromtimestamp(int(start_ts)).date()
     last_day = datetime.fromtimestamp(max(int(start_ts), int(end_ts) - 1)).date()
     calendar_days = max(1, (last_day - first_day).days + 1)
 
-    peak = conn.execute(
-        f"SELECT date(start_ts, 'unixepoch', 'localtime') AS d, SUM(duration_sec) AS s "
-        f"FROM usage_events {where} {NOT_SELF_SQL} GROUP BY d ORDER BY s DESC LIMIT 1", rng).fetchone()
-
+    monthly, hourly, weekday, active_days, peak_day, peak_sec = _activity_buckets(conn, rng)
     kpis = {
         "active_sec": int(k["active_sec"] or 0),
         # 空闲未计入 = 旧数据里会话自带的 idle_sec（兼容历史记录）+ 新的挂机标记区间
-        "idle_sec": int(k["idle_sec"] or 0) + idle_mark_sec,
-        "background_sec": sum(int(v.get("background", 0)) for v in marks_by_app.values()),
+        "idle_sec": int(k["idle_sec"] or 0) + sum(v["idle"] for v in marks_by_app.values()),
+        "background_sec": sum(v["background"] for v in marks_by_app.values()),
         "sessions": int(k["sessions"] or 0),
         "app_count": int(k["app_count"] or 0),
         "game_count": int(k["game_count"] or 0),
-        "game_sec": int(game_sec or 0),
-        "active_days": int(k["active_days"] or 0),
+        "game_sec": int(k["game_sec"] or 0),
+        "active_days": active_days,
         "calendar_days": calendar_days,
-        "avg_active_sec": (k["active_sec"] or 0) / max(1, int(k["active_days"] or 0)),
-        "peak_day": (peak["d"] if peak else None),
-        "peak_day_sec": int(peak["s"]) if peak else 0,
+        "avg_active_sec": (k["active_sec"] or 0) / max(1, active_days),
+        "peak_day": peak_day,
+        "peak_day_sec": peak_sec,
     }
 
+    events = events_with_paths(conn)
     top_apps = []
     for r in conn.execute(
-            f"SELECT app_name, MAX(category) AS category, MAX(process_name) AS process_name, "
+            f"SELECT app_name, MAX(category) AS category, {RANK_IDENTITY_SQL}, "
             f"SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
-            f"FROM usage_events {where} AND game_name IS NULL {NOT_SELF_SQL} "
-            f"GROUP BY app_name ORDER BY active_sec DESC, app_name LIMIT 15", rng):
+            f"FROM {events} WHERE game_name IS NULL {NOT_SELF_SQL} "
+            f"GROUP BY app_name ORDER BY active_sec DESC, app_name LIMIT 15", rank_params):
         active = int(r["active_sec"] or 0)
-        m = marks_by_app.get(r["app_name"], {})
-        idle_m = int(m.get("idle", 0))
-        bg_m = int(m.get("background", 0))
+        m = marks_by_app.get(r["app_name"])
+        idle_m, bg_m = (m["idle"], m["background"]) if m else (0, 0)
+        proc, path = _rank_identity(r, m)
         top_apps.append({
-            "app_name": r["app_name"], "category": r["category"] or "other",
-            "process_name": r["process_name"] or "",
+            "app_name": safe_app_name(r["app_name"], r["process_name"]), "category": r["category"] or "other",
+            "process_name": proc, "exe_path": path,
             "active_sec": active, "sessions": int(r["sessions"] or 0),
             # 开启 = 使用（前台未空闲活跃）+ 挂机 + 后台运行
             "idle_sec": idle_m, "background_sec": bg_m,
@@ -139,66 +236,50 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
          "sessions": int(r["sessions"] or 0)}
         for r in conn.execute(
             f"SELECT category, SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
-            f"FROM usage_events {where} {NOT_SELF_SQL} GROUP BY category ORDER BY active_sec DESC", rng)
+            f"FROM {EVENTS_SQL} WHERE NOT {SELF_MATCH_SQL} GROUP BY category ORDER BY active_sec DESC", rng)
     ]
-
-    monthly = [0] * 12
-    for r in conn.execute(
-            f"SELECT CAST(strftime('%m', start_ts, 'unixepoch', 'localtime') AS INTEGER) AS m, "
-            f"SUM(duration_sec) AS s FROM usage_events {where} {NOT_SELF_SQL} GROUP BY m", rng):
-        if 1 <= int(r["m"]) <= 12:
-            monthly[int(r["m"]) - 1] = int(r["s"] or 0)
-
-    hourly = [0] * 24
-    for r in conn.execute(
-            f"SELECT CAST(strftime('%H', start_ts, 'unixepoch', 'localtime') AS INTEGER) AS h, "
-            f"SUM(duration_sec) AS s FROM usage_events {where} {NOT_SELF_SQL} GROUP BY h", rng):
-        if 0 <= int(r["h"]) <= 23:
-            hourly[int(r["h"])] = int(r["s"] or 0)
-
-    weekday = [0] * 7  # 周一=0 .. 周日=6
-    for r in conn.execute(
-            f"SELECT CAST(strftime('%w', start_ts, 'unixepoch', 'localtime') AS INTEGER) AS w, "
-            f"SUM(duration_sec) AS s FROM usage_events {where} {NOT_SELF_SQL} GROUP BY w", rng):
-        idx = (int(r["w"]) + 6) % 7
-        weekday[idx] = int(r["s"] or 0)
 
     # 游戏：前台以 usage_events 里的游戏会话时长为准（与采集器统一口径）；
     # 后台 = 进程总运行时长 - 前台，保证「前台 + 后台 = 总运行」「前台 <= 总运行」，
     # 同时兼容旧数据里 game_runs.foreground_sec 与 usage_events 不一致的情况。
     fg_rows = conn.execute(
-        f"SELECT game_name, MAX(process_name) AS process_name, SUM(duration_sec) AS fg_sec, "
-        f"COUNT(*) AS sessions "
-        f"FROM usage_events {where} AND game_name IS NOT NULL {NOT_SELF_SQL} GROUP BY game_name", rng).fetchall()
-    run_rows = conn.execute(
-        f"SELECT game_name, MAX(platform) AS platform, MAX(process_name) AS process_name, "
-        f"MAX(exe_path) AS exe_path, SUM(running_sec) AS run_sec, "
-        f"SUM(foreground_sec) AS run_fg_sec, COUNT(*) AS launches "
-        f"FROM game_runs {where} GROUP BY game_name", rng).fetchall()
+        f"SELECT game_name, {RANK_IDENTITY_SQL}, SUM(duration_sec) AS fg_sec, COUNT(*) AS sessions "
+        f"FROM {events} WHERE game_name IS NOT NULL {NOT_SELF_SQL} GROUP BY game_name", rank_params).fetchall()
+    # 启动次数按启动时刻计算，跨界延续不重复计次。旧库缺少前台明细时才分摊累计前台秒数。
+    run_rows = conn.execute(f"""
+        SELECT game_name, MAX(platform) AS platform, {RANK_IDENTITY_SQL},
+               SUM({_portion_sql('running_sec')}) AS run_sec,
+               SUM(CASE WHEN (start_ts < ?1 OR end_ts > ?2) AND EXISTS (
+                   SELECT 1 FROM usage_events e WHERE e.game_name = r.game_name
+                   AND e.start_ts < r.end_ts AND e.end_ts > r.start_ts
+               ) THEN 0 ELSE {_portion_sql('foreground_sec')} END) AS run_fg_sec,
+               SUM(start_ts >= ?1) AS launches
+        FROM game_runs r WHERE start_ts < ?2 AND (start_ts >= ?1 OR end_ts > ?1)
+        GROUP BY game_name""", rank_params).fetchall()
     runs = {r["game_name"]: r for r in run_rows}
     games: list[dict] = []
     for r in fg_rows:
         name = r["game_name"]
+        safe_name = safe_app_name(name, r["process_name"])
         fg = max(0, int(r["fg_sec"] or 0))
         run = runs.pop(name, None)
         if run:
+            proc, path = _rank_identity(run, r)
             run_sec = max(0, int(run["run_sec"] or 0))
             running = max(run_sec, fg)
             fg = min(fg, running)
             bg = running - fg
             games.append({
-                "game_name": name, "platform": (run["platform"] if run["platform"] else ""),
-                "process_name": ((run["process_name"] if run["process_name"] else "")
-                                 or r["process_name"] or ""),
-                "exe_path": (run["exe_path"] if run["exe_path"] else "") or "",
+                "game_name": safe_name, "platform": (run["platform"] if run["platform"] else ""),
+                "process_name": proc, "exe_path": path,
                 "foreground_sec": fg, "background_sec": bg, "running_sec": running,
                 "open_sec": running,
                 "sessions": int(r["sessions"] or 0), "launches": int(run["launches"] or 0),
             })
         else:
             games.append({
-                "game_name": name, "platform": "", "process_name": r["process_name"] or "",
-                "exe_path": "", "foreground_sec": fg, "background_sec": 0, "running_sec": fg,
+                "game_name": safe_name, "platform": "", "process_name": r["process_name"] or "",
+                "exe_path": r["exe_path"] or "", "foreground_sec": fg, "background_sec": 0, "running_sec": fg,
                 "open_sec": fg, "sessions": int(r["sessions"] or 0), "launches": 0,
             })
     for name, run in runs.items():
@@ -208,7 +289,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
         fg = min(run_fg, running)
         bg = running - fg
         games.append({
-            "game_name": name, "platform": run["platform"] or "",
+            "game_name": safe_app_name(name, run["process_name"]), "platform": run["platform"] or "",
             "process_name": run["process_name"] or "", "exe_path": run["exe_path"] or "",
             "foreground_sec": fg, "background_sec": bg, "running_sec": running,
             "open_sec": running,
@@ -221,7 +302,7 @@ def build_report_data(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> d
          "sessions": int(r["sessions"] or 0)}
         for r in conn.execute(
             f"SELECT process_name, SUM(duration_sec) AS active_sec, COUNT(*) AS sessions "
-            f"FROM usage_events {where} AND process_name != '' AND lower(app_name) = lower(process_name) "
+            f"FROM {EVENTS_SQL} WHERE process_name != '' AND lower(app_name) = lower(process_name) "
             f"{NOT_SELF_SQL} GROUP BY process_name ORDER BY active_sec DESC LIMIT 20", rng)
     ]
 
@@ -239,7 +320,7 @@ def self_usage(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> dict:
     """单独统计「来时路」自身的会话（不计入排行榜，只在主界面角落展示）。"""
     r = conn.execute(
         f"SELECT COALESCE(SUM(duration_sec), 0) AS active_sec, COUNT(*) AS sessions "
-        f"FROM usage_events WHERE start_ts >= ? AND start_ts < ? AND {SELF_MATCH_SQL}",
+        f"FROM {EVENTS_SQL} WHERE {SELF_MATCH_SQL}",
         (int(start_ts), int(end_ts))).fetchone()
     return {"app_name": __app_name__, "active_sec": int(r["active_sec"] or 0),
             "sessions": int(r["sessions"] or 0)}
@@ -431,7 +512,7 @@ def render_html(data: dict, year: int, label: str = "", generated_ts: int | None
         parts.append('<div class="empty">该区间没有记录</div>')
     parts.append('</div>')
 
-    parts.append('<div class="card"><h2>一天中的活跃时段<small>按开始时间统计</small></h2>')
+    parts.append('<div class="card"><h2>一天中的活跃时段<small>按实际活跃时间统计</small></h2>')
     hour_labels = [str(h) for h in range(24)]
     parts.append(_bar_chart_svg(
         [v / 3600 for v in data["hourly"]], hour_labels, width=460, height=220,

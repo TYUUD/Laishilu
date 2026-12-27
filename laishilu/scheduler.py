@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -38,12 +39,17 @@ class Scheduler:
         self.report = report_module or _report
         self._last_tick = 0
         self.tick_interval = 15.0
+        self._tick_lock = threading.Lock()
 
     # ------------------------------------------------------------ 对外
     def tick(self, now: int | None = None, force: bool = False) -> list[str]:
         """执行一次调度检查；返回本次产生的动作列表（用于日志/验收）。"""
-        now = int(now if now is not None else self.clock.now())
-        if not force and self._last_tick and (now - self._last_tick) < self.tick_interval:
+        # 托盘打开报告也可能触发调度，避免同一份报告或存档被并发生成。
+        with self._tick_lock:
+            return self._tick(int(now if now is not None else self.clock.now()), force)
+
+    def _tick(self, now: int, force: bool) -> list[str]:
+        if not force and self._last_tick and 0 <= now - self._last_tick < self.tick_interval:
             return []
         self._last_tick = now
         actions: list[str] = []
@@ -60,21 +66,28 @@ class Scheduler:
         cur_year = datetime.fromtimestamp(now).year
         last_seen = self.storage.get_meta("last_seen_year")
         if last_seen is None:
-            self.storage.set_meta("last_seen_year", str(cur_year))
-        else:
+            # 旧库可能没有该元数据。按历史事件的最早年份初始化，避免首次启动
+            # 直接跳过已经错过的年度归档。
+            years = self._data_years()
+            first_year = min(years) if years else cur_year
+            self.storage.set_meta("last_seen_year", str(first_year))
+            last_seen = str(first_year)
+        if last_seen is not None and self.config.get("archive_enabled", True):
             last_seen_i = int(float(last_seen))
-            if last_seen_i < cur_year:
-                for y in range(last_seen_i, cur_year):
-                    archive_path = Path(self.config.archive_dir) / f"usage_{y}.db"
-                    if not archive_path.exists():
-                        try:
-                            p = self.storage.annual_archive(y, now=now)
-                            if p:
-                                actions.append(f"archive:{Path(p).name}")
-                        except Exception:  # noqa: BLE001
-                            log.exception("annual archive failed for %s", y)
-                self.storage.set_meta("last_seen_year", str(cur_year))
-                actions.append(f"year_rollover:{last_seen_i}->{cur_year}")
+            # 逐年确认。失败时保留第一个未完成的年份，重启后也能继续补齐。
+            for year in range(last_seen_i, cur_year):
+                try:
+                    path = Path(self.config.archive_dir) / f"usage_{year}.db"
+                    if not path.is_file():
+                        saved = self.storage.annual_archive(year, now=now)
+                        if not saved or not Path(saved).is_file():
+                            raise OSError(f"未生成年度存档 {path}")
+                        actions.append(f"archive:{Path(saved).name}")
+                    self.storage.set_meta("last_seen_year", str(year + 1))
+                    actions.append(f"year_rollover:{year}->{year + 1}")
+                except Exception:
+                    log.exception("annual archive failed for %s, will retry", year)
+                    break
 
         # 3) 报告：预览 + 完整版 + 补生成
         actions.extend(self._ensure_reports(now, cur_year))
@@ -102,9 +115,10 @@ class Scheduler:
         return {"source": src, "offset_sec": off}
 
     def _generate(self, year: int, start_ts: int, end_ts: int, path: Path, label: str, now: int) -> Path:
-        out = self.report.generate_report(
-            self.storage.conn, year, start_ts, end_ts, path, label=label,
-            generated_ts=now, clock_info=self._clock_info())
+        clock_info = self._clock_info()
+        out = self.storage.read(lambda conn: self.report.generate_report(
+            conn, year, start_ts, end_ts, path, label=label,
+            generated_ts=now, clock_info=clock_info))
         try:
             self.storage.log_sync(now, "report", Path(out).name, True, None, f"year={year}")
         except Exception:  # noqa: BLE001

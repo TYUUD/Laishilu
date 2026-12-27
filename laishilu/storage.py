@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import db as _db
 from . import taxonomy as _taxonomy
+from .catalog import GENERIC_PROCESS_NAMES, is_generic_process
 from .config import CATEGORIES
 
 BACKUP_PREFIX = "usage-"
@@ -76,13 +77,14 @@ class Storage:
 
     # ------------------------------------------------------------ usage_events
     def create_event(self, app_name: str, process_name: str, pid: int, window_title: str,
-                     start_ts: int, category: str = "other", game_name: str | None = None) -> int:
+                     start_ts: int, category: str = "other", game_name: str | None = None,
+                     exe_path: str = "") -> int:
         with self._lock:
             cur = self.conn.execute(
                 "INSERT INTO usage_events(app_name, process_name, pid, window_title, start_ts, end_ts, "
-                "duration_sec, idle_sec, category, game_name) VALUES(?,?,?,?,?,?,0,0,?,?)",
+                "duration_sec, idle_sec, category, game_name, exe_path) VALUES(?,?,?,?,?,?,0,0,?,?,?)",
                 (app_name, process_name, int(pid or 0), window_title, int(start_ts), int(start_ts),
-                 category, game_name))
+                 category, game_name, exe_path if is_generic_process(process_name) else None))
             self.conn.commit()
             self._bump()
             return int(cur.lastrowid)
@@ -145,15 +147,16 @@ class Storage:
 
     # ------------------------------------------------------------ usage_marks（挂机 / 后台区间）
     def create_mark(self, app_name: str, process_name: str, pid: int, start_ts: int,
-                    kind: str, category: str = "other", game_name: str | None = None) -> int:
+                    kind: str, category: str = "other", game_name: str | None = None,
+                    exe_path: str = "") -> int:
         """开始一段「开启但未在使用」的区间（kind: idle / background）。"""
         kind = "idle" if kind == "idle" else "background"
         with self._lock:
             cur = self.conn.execute(
-                "INSERT INTO usage_marks(app_name, process_name, pid, start_ts, end_ts, kind, category, game_name) "
-                "VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO usage_marks(app_name, process_name, pid, start_ts, end_ts, kind, category, game_name, exe_path) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
                 (app_name, process_name, int(pid or 0), int(start_ts), int(start_ts), kind,
-                 category or "other", game_name))
+                 category or "other", game_name, exe_path if is_generic_process(process_name) else None))
             self.conn.commit()
             self._bump()
             return int(cur.lastrowid)
@@ -196,7 +199,8 @@ class Storage:
         return [str(r[0]) for r in rows if r and r[0]]
 
     def reclassify_process(self, process_name: str, new_name: str, is_game: bool,
-                           category: str = "other", old_name: str | None = None) -> int:
+                           category: str = "other", old_name: str | None = None,
+                           exe_path: str = "") -> int:
         """把某个进程的显示名 / 分类改为用户指定的名字，并回填历史记录。
 
         - 识别为游戏：usage_events / usage_marks 的 app_name、game_name 改为新名字，category='game'；
@@ -215,42 +219,34 @@ class Storage:
         if not is_game and cat == "game":
             cat = "other"
         old = str(old_name or "").strip().lower()
-        with self._lock:
+        if is_generic_process(proc):
+            if not exe_path:
+                return 0
+            # 只处理持有同一条路径的记录，包括 game_runs。旧记录不猜测路径。
+            where = "lower(process_name) = ? AND replace(exe_path, '/', char(92)) = ? COLLATE NOCASE"
+            params = (proc, exe_path.replace("/", chr(92)))
+        elif old:
+            # 普通应用仍联动其辅助进程，但不能按显示名改动通用进程。
+            placeholders = ",".join("?" for _ in GENERIC_PROCESS_NAMES)
+            where = (f"(lower(process_name) = ? OR (lower(app_name) = ? AND process_name != '' "
+                     f"AND lower(process_name) NOT IN ({placeholders})))")
+            params = (proc, old, *GENERIC_PROCESS_NAMES)
+        else:
+            where, params = "lower(process_name) = ?", (proc,)
+        with self._lock, self.conn:
             changed = 0
-            if old:
-                where = "(lower(process_name) = ? OR lower(app_name) = ?)"
-            else:
-                where = "lower(process_name) = ?"
             for table in ("usage_events", "usage_marks"):
-                if is_game:
-                    sql = (f"UPDATE {table} SET app_name = ?, category = 'game', game_name = ? "
-                           f"WHERE {where}")
-                    args = (name, name, proc, old) if old else (name, name, proc)
-                else:
-                    sql = (f"UPDATE {table} SET app_name = ?, category = ?, game_name = NULL "
-                           f"WHERE {where}")
-                    args = (name, cat, proc, old) if old else (name, cat, proc)
-                cur = self.conn.execute(sql, args)
-                changed += cur.rowcount or 0
+                cur = self.conn.execute(
+                    f"UPDATE {table} SET app_name = ?, category = ?, game_name = ? WHERE {where}",
+                    (name, cat, name if is_game else None, *params))
+                changed += cur.rowcount
+            game_where = where.replace("app_name", "game_name")
             if is_game:
-                if old:
-                    cur = self.conn.execute(
-                        "UPDATE game_runs SET game_name = ? "
-                        "WHERE lower(process_name) = ? OR lower(game_name) = ?",
-                        (name, proc, old))
-                else:
-                    cur = self.conn.execute(
-                        "UPDATE game_runs SET game_name = ? WHERE lower(process_name) = ?",
-                        (name, proc))
-                changed += cur.rowcount or 0
+                cur = self.conn.execute(
+                    f"UPDATE game_runs SET game_name = ? WHERE {game_where}", (name, *params))
+                changed += cur.rowcount
             else:
-                if old:
-                    self.conn.execute(
-                        "DELETE FROM game_runs WHERE lower(process_name) = ? OR lower(game_name) = ?",
-                        (proc, old))
-                else:
-                    self.conn.execute("DELETE FROM game_runs WHERE lower(process_name) = ?", (proc,))
-            self.conn.commit()
+                self.conn.execute(f"DELETE FROM game_runs WHERE {game_where}", params)
             self._bump()
             return changed
 

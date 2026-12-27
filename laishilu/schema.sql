@@ -1,4 +1,4 @@
--- UsageTracker SQLite schema (schema_version = 1)
+-- Laishilu SQLite schema (schema_version = 3)
 -- 所有时间戳均为 Unix epoch 秒（UTC），报告展示时转本地时区。
 
 -- 前台会话：一行 = 一次连续的前台使用会话
@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
     process_name  TEXT    NOT NULL,              -- 进程名，如 wechat.exe
     pid           INTEGER,
     window_title  TEXT,                          -- 仅本地保存
+    exe_path      TEXT,                          -- 通用进程名的实际路径，旧记录留空
     start_ts      INTEGER NOT NULL,              -- 会话开始（epoch 秒）
     end_ts        INTEGER,                       -- 会话结束（epoch 秒）；未结束为 NULL
     duration_sec  INTEGER NOT NULL DEFAULT 0,    -- 活跃秒数（不含空闲）
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS usage_marks (
     app_name      TEXT    NOT NULL,
     process_name  TEXT    NOT NULL,
     pid           INTEGER,
+    exe_path      TEXT,                          -- 通用进程名的实际路径，旧记录留空
     start_ts      INTEGER NOT NULL,              -- 区间开始（epoch 秒）
     end_ts        INTEGER,                       -- 区间结束（epoch 秒；进行中时会随 flush 推进）
     kind          TEXT    NOT NULL DEFAULT 'background', -- idle / background

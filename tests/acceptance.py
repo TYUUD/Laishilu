@@ -1,4 +1,4 @@
-"""T8 验收脚本：逐条跑 FR-01 ~ FR-18。
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-24。
 
 运行：python tests/acceptance.py
 结果写入项目根目录 acceptance_report.md。
@@ -18,8 +18,10 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -81,11 +83,14 @@ class Env:
 
 
 def make_env(**overrides) -> Env:
-    d = tempfile.mkdtemp(prefix="ut_test_")
+    tmp = tempfile.TemporaryDirectory(prefix="ut_test_")
+    unittest.addModuleCleanup(tmp.cleanup)
+    d = tmp.name
     cfg = Config(data_dir=d)
     for k, v in overrides.items():
         cfg.set(k, v)
     st = Storage(cfg.db_path, cfg)
+    unittest.addModuleCleanup(st.close)
     cat = Catalog(cfg, db_path=cfg.db_path, scan_platforms=False)
     clk = FakeClock(local_ts(2026, 3, 2, 10, 0, 0))
     be = FakeBackend()
@@ -114,7 +119,9 @@ def expected_from_events(events, start, end):
     for e in evs:
         dt = datetime.fromtimestamp(e["start_ts"])
         monthly[dt.month - 1] += e["duration_sec"]
-        hourly[dt.hour] += e["duration_sec"]
+        # 按样本的每一秒累计参考值（样本中的跨小时会话全程活跃）。
+        for i in range(e["duration_sec"]):
+            hourly[(dt + timedelta(seconds=i)).hour] += 1
         weekday[dt.weekday()] += e["duration_sec"]
     out["monthly"], out["hourly"], out["weekday"] = monthly, hourly, weekday
     return out
@@ -773,11 +780,14 @@ class AcceptanceTests(unittest.TestCase):
         th = threading.Thread(target=tray.run, daemon=True)
         th.start()
         for _ in range(80):
-            if tray.hwnd:
+            if tray.hwnd and (tray._icon_added or tray._icon_retry_timer):
                 break
             time.sleep(0.05)
         self.assertTrue(tray.hwnd, "托盘窗口创建失败")
-        self.assertTrue(tray._icon_added, "托盘图标添加失败")
+        # 某些无 Explorer 的自动化桌面会拒绝 NIM_ADD。此时仍应确认失败被
+        # 转成消息循环定时重试，而不是阻塞或让托盘线程退出。
+        if not tray._icon_added:
+            self.assertTrue(tray._icon_retry_timer, "托盘图标失败后应安排非阻塞重试")
         # 再次启动 exe → activate_existing 通知已在运行的实例打开主界面（有真实实例占用窗口类时跳过）
         if user32.FindWindowW(TRAY_CLASS_NAME, None) == tray.hwnd:
             self.assertTrue(activate_existing())
@@ -1758,6 +1768,53 @@ class AcceptanceTests(unittest.TestCase):
         finally:
             catmod.http_get_json, catmod.http_post_json = real_get, real_post
 
+        # 共享 Storage 时，网络请求必须在锁外，回填通知必须在锁内完成。
+        shared = make_env()
+        eid = shared.st.create_event("mystery.exe", "mystery.exe", 7, "", shared.clock.t)
+        shared.st.update_event(eid, shared.clock.t + 10, 10)
+        shared.cfg.set("catalog_url", "https://catalog.test/shared.json")
+
+        class ProbeLock:
+            def __init__(self):
+                self._lock = threading.RLock()
+                self.depth = 0
+
+            def __enter__(self):
+                self._lock.acquire()
+                self.depth += 1
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self.depth -= 1
+                self._lock.release()
+
+        probe = ProbeLock()
+        shared.st._lock = probe
+        sync_cat = Catalog(shared.cfg, db_path=shared.cfg.db_path,
+                           scan_platforms=False, storage=shared.st)
+        seen_depth: list[tuple[str, int]] = []
+        old_get = catmod.http_get_json
+        old_bump = shared.st._bump
+
+        def shared_get(url, timeout=10.0):
+            seen_depth.append(("network", probe.depth))
+            return {"entries": {"mystery.exe": {"name": "神秘工具", "category": "work"}}}
+
+        def shared_bump():
+            seen_depth.append(("bump", probe.depth))
+            old_bump()
+
+        catmod.http_get_json = shared_get
+        shared.st._bump = shared_bump
+        try:
+            result = sync_cat.sync(now=shared.clock.t, force=True)
+            self.assertTrue(result["ok"])
+            self.assertIn(("network", 0), seen_depth)
+            self.assertIn(("bump", 1), seen_depth)
+        finally:
+            catmod.http_get_json = old_get
+            shared.st._bump = old_bump
+
         # 本地识别：版本信息兜底、资源管理器、系统组件排除、系统工具放行
         cat = Catalog(env.cfg, scan_platforms=False)
         orig_ver = win32.get_file_version_strings
@@ -2300,6 +2357,18 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(cat.resolve_game("launcher.exe", mihoyo), ("The Last of Us™ Part I", "独立"))
         self.assertTrue(catmod.is_generic_process("Launcher.exe"))
 
+        # 清理旧全局规则失败时，不能只保存新路径规则或提前更改内存中的识别结果。
+        env.st.conn.execute("CREATE TRIGGER fail_cleanup BEFORE DELETE ON catalog_entries "
+                            "BEGIN SELECT RAISE(ABORT, 'cleanup failed'); END")
+        try:
+            with self.assertLogs("laishilu.catalog", level="ERROR"):
+                self.assertEqual(cat.set_custom_entry("launcher.exe", "新规则", True, exe_path=tlou), 0)
+            self.assertIsNone(env.st.get_meta("user_path_rules"))
+            self.assertNotIn(tlou.lower(), cat.path_entries)
+            self.assertIn("launcher.exe", cat.entries)
+        finally:
+            env.st.conn.execute("DROP TRIGGER fail_cleanup")
+
         # 按路径重命名（通用名）：只对 TLOU 的 launcher.exe 生效，并清掉遗留的全局条目
         n = cat.set_custom_entry("launcher.exe", "The Last of Us™ Part I", True, "game", exe_path=tlou)
         self.assertEqual(n, 1)
@@ -2341,9 +2410,315 @@ class AcceptanceTests(unittest.TestCase):
         # 非通用进程名仍按进程名全局生效（原有行为不变）
         self.assertEqual(cat2.set_custom_entry("tlou-i.exe", "The Last of Us™ Part I", True, "game"), 1)
         self.assertEqual(cat2.resolve_game("tlou-i.exe", r"F:\X\tlou-i.exe"), ("The Last of Us™ Part I", "独立"))
-        # 界面重命名必须把 exe 路径传给识别库（否则通用名规则写不进去）
-        ui_src = (ROOT / "laishilu" / "dashboard_ui.py").read_text(encoding="utf-8")
-        self.assertIn("set_custom_entry(pn, title, is_game, category=cat, exe_path=exe)", ui_src)
+        # 游戏榜的重命名目标必须由前台事件和运行记录共同确认。
+        from laishilu.dashboard_ui import DashboardWindow, build_dashboard_data
+        env.catalog = cat2
+        win = DashboardWindow(env, env.st, now_fn=env.clock.now)
+        t = env.clock.t
+        for i, path in enumerate((tlou, mihoyo)):
+            eid = env.st.create_event("同名", "launcher.exe", 10 + i, "", t + 10 * i,
+                                      "game", "同名", exe_path=path)
+            env.st.update_event(eid, t + 10 * (i + 1), 10)
+        rid = env.st.create_game_run("launcher.exe", 10, "同名", "", tlou, t)
+        env.st.update_game_run(rid, t + 10, 10, 10)
+        env.st.set_app_path("launcher.exe", tlou, t + 20)
+        single = build_dashboard_data(env.st.conn, t, t + 10)["games"][0]
+        self.assertEqual(single["exe_path"], tlou)
+        mixed = build_dashboard_data(env.st.conn, t, t + 20)
+        self.assertEqual(mixed["games"][0]["exe_path"], "")
+        self.assertFalse(win._apply_rename("launcher.exe", "错误改名", "game", old_name="同名"))
+        target = mixed["recent"][0]
+        self.assertEqual(target["exe_path"], mihoyo)
+        self.assertTrue(win._apply_rename("launcher.exe", "启动器", "work", old_name="同名",
+                                          exe_path=target["exe_path"]))
+        self.assertEqual(rows(env.st.conn, "SELECT app_name FROM usage_events ORDER BY id"),
+                         [("同名",), ("启动器",)])
+        self.assertEqual(rows(env.st.conn, "SELECT game_name FROM game_runs"), [("同名",)])
+        self.assertEqual(cat2.resolve("launcher.exe", mihoyo).app_name, "启动器")
+        self.assertNotIn("launcher.exe", cat2.entries)
+
+        # 软件榜合并了前台与后台，不能把另一条路径的开启时间归给唯一的重命名目标。
+        mid = env.st.create_mark("启动器", "launcher.exe", 10, t, "background", exe_path=tlou)
+        env.st.update_mark(mid, t + 10)
+        app = build_dashboard_data(env.st.conn, t, t + 20)["top_apps"][0]
+        self.assertEqual((app["open_sec"], app["exe_path"]), (20, ""))
+
+        with self.subTest("v2 只读快照与数据库升级"):
+            self._check_v2_upgrade()
+        with self.subTest("两次进程扫描之间同名游戏复用 PID"):
+            self._check_reused_game_pid()
+
+    def _check_reused_game_pid(self):
+        env = make_env(game_scan_interval_sec=10)
+        t = env.clock.t
+        first, second = r"D:\One\game.exe", r"D:\Two\game.exe"
+        pid = os.getpid() + 1
+        for name, path in (("甲", first), ("乙", second)):
+            self.assertTrue(env.cat.set_custom_entry("game.exe", name, True, exe_path=path))
+        for offset, path in ((0, first), (5, second), (10, second), (15, second)):
+            env.clock.t = t + offset
+            env.be.fg = win32.ForegroundInfo(pid=pid, process_name="game.exe", exe_path=path,
+                                             window_title="game", class_name="Game")
+            env.be.procs = [(pid, "game.exe", path)]
+            env.col.tick(env.clock.t)
+        env.col.stop(t + 20)
+        self.assertEqual(rows(env.st.conn, "SELECT game_name, duration_sec FROM usage_events ORDER BY id"),
+                         [("甲", 5), ("乙", 15)])
+        self.assertEqual(rows(env.st.conn, "SELECT game_name, running_sec, foreground_sec "
+                                         "FROM game_runs ORDER BY id"), [("甲", 5, 5), ("乙", 15, 15)])
+
+    def _check_v2_upgrade(self):
+        from laishilu.dashboard_ui import build_dashboard_data
+        env = make_env()
+        t = env.clock.t
+        eid = env.st.create_event("旧软件", "launcher.exe", 1, "", t)
+        env.st.update_event(eid, t + 10, 10)
+        mid = env.st.create_mark("旧软件", "launcher.exe", 1, t + 10, "idle")
+        env.st.update_mark(mid, t + 15)
+        env.st.set_app_path("launcher.exe", r"D:\New\launcher.exe", t + 15)
+        env.st.set_meta("schema_version", "2")
+        env.st.close()
+        path = env.cfg.db_path
+        tables = ("usage_events", "usage_marks")
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            for table in tables:
+                conn.execute(f"ALTER TABLE {table} DROP COLUMN exe_path")
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            data = build_dashboard_data(conn, t, t + 20)
+            self.assertEqual(data["top_apps"][0]["open_sec"], 15)
+            self.assertEqual([r["exe_path"] for r in data["recent"]], ["", ""])
+            self.assertEqual(db.meta_get(conn, "schema_version"), "2")
+            self.assertTrue(all(not db.has_exe_path(conn, table) for table in tables))
+        for _ in range(2):
+            with closing(db.init_db(path)) as conn:
+                self.assertEqual(db.meta_get(conn, "schema_version"), "3")
+                for table in tables:
+                    self.assertEqual(rows(conn, f"SELECT app_name, exe_path FROM {table}"), [("旧软件", None)])
+                self.assertEqual(report.build_report_data(conn, t, t + 20)["top_apps"][0]["open_sec"], 15)
+
+    # ---------------------------------------------------------- FR-19
+    def test_fr19_archive_retry(self):
+        env = make_env(backup_enabled=False)
+        self.addCleanup(env.st.close)
+        env.st.set_meta("last_seen_year", "2025")
+        now = local_ts(2027, 1, 1, 0, 6)
+        real = env.st.annual_archive
+
+        def fail_second(year, now):
+            if year == 2026:
+                raise OSError("archive drive offline")
+            return real(year, now=now)
+
+        scheduler = Scheduler(env.cfg, env.clock, env.st)
+        with patch.object(env.st, "annual_archive", fail_second):
+            with self.assertLogs("laishilu.scheduler", level="ERROR"):
+                scheduler.tick(now)
+        first = env.cfg.archive_dir / "usage_2025.db"
+        stamp = first.stat().st_mtime_ns
+        self.assertEqual(env.st.get_meta("last_seen_year"), "2026")
+        scheduler = Scheduler(env.cfg, env.clock, env.st)
+        with patch.object(env.st, "annual_archive", return_value=None):
+            with self.assertLogs("laishilu.scheduler", level="ERROR"):
+                scheduler.tick(now + 20)
+        self.assertEqual(env.st.get_meta("last_seen_year"), "2026")
+        self.assertIn("archive:usage_2026.db", scheduler.tick(now + 40))
+        self.assertEqual(env.st.get_meta("last_seen_year"), "2027")
+        self.assertEqual(first.stat().st_mtime_ns, stamp)
+        self.assertFalse(scheduler.tick(now + 60))
+
+
+    def test_fr20_cross_day(self):
+        from laishilu.dashboard_ui import build_dashboard_data
+        env = make_env(flush_interval_sec=300)
+        st = env.st
+        t = local_ts(2027, 1, 1)
+        env.col.tick(t - 5)
+        env.col.tick(t + 5)
+        self.assertEqual(st.conn.execute("SELECT duration_sec FROM usage_events").fetchone()[0], 10)
+        env.col.stop(t + 5)
+        eid = st.create_event("游戏甲", "demo.exe", 3, "", t - 50, "game", "游戏甲")
+        st.update_event(eid, t + 10, 60)
+        rid = st.create_game_run("demo.exe", 3, "游戏甲", "Steam", "", t - 80)
+        st.update_game_run(rid, t + 120, 200, 60)
+        mark = st.create_mark("微信", "wechat.exe", 4, t - 30, "idle")
+        st.update_mark(mark, t + 10)
+        me = st.create_event("来时路", "来时路.exe", 5, "", t - 7)
+        st.update_event(me, t + 13, 20)
+        a, b, full = [build_dashboard_data(st.conn, lo, hi)
+                      for lo, hi in [(t - 100, t), (t, t + 120), (t - 100, t + 120)]]
+        self.assertEqual([d["kpis"]["active_sec"] for d in (a, b, full)], [55, 15, 70])
+        self.assertEqual([d["kpis"]["idle_sec"] for d in (a, b, full)], [30, 10, 40])
+        self.assertEqual([d["self_usage"]["active_sec"] for d in (a, b, full)], [7, 13, 20])
+        self.assertEqual(full["monthly"][11], 55)
+        self.assertEqual(full["monthly"][0], 15)
+        self.assertEqual(full["kpis"]["active_days"], 2)
+        self.assertEqual(full["kpis"]["peak_day_sec"], 55)
+        self.assertEqual(full["hourly"][23], 55)
+        self.assertEqual(full["hourly"][0], 15)
+        self.assertEqual(sum(full["weekday"]), 70)
+        self.assertEqual([d["games"][0]["launches"] for d in (a, b, full)], [1, 0, 1])
+        self.assertEqual([d["games"][0]["running_sec"] for d in (a, b, full)], [80, 120, 200])
+        self.assertEqual([d["games"][0]["foreground_sec"] for d in (a, b, full)], [50, 10, 60])
+        self.assertEqual(len(b["recent"]), 3)
+        self.assertTrue(all(r["start_ts"] == t for r in b["recent"]))
+        self.assertEqual(sum(r["duration_sec"] for r in b["recent"]), 25)
+        later = build_dashboard_data(st.conn, t + 10, t + 60)
+        self.assertEqual(later["recent"], [])
+        self.assertEqual(later["games"][0]["foreground_sec"], 0)
+        self.assertEqual(later["games"][0]["background_sec"], 50)
+        old = st.create_event("旧版", "old.exe", 6, "", t - 7)
+        st.update_event(old, t + 10, 11, 6)
+        pieces = [report.build_report_data(st.conn, lo, hi)["kpis"]
+                  for lo, hi in [(t - 100, t), (t, t + 120)]]
+        self.assertEqual(sum(p["active_sec"] for p in pieces), 81)
+        self.assertEqual(sum(p["idle_sec"] for p in pieces), 46)
+
+        # 旧数据只有整段累计值。先截查询区间、再按小时分组时，不能重复取整。
+        legacy = make_env().st
+        eid = legacy.create_event("旧版", "old.exe", 6, "", t - 3)
+        legacy.update_event(eid, t + 2, 2, 3)
+        partial = report.build_report_data(legacy.conn, t - 1, t + 2)
+        self.assertEqual(partial["monthly"][11], 1)
+        self.assertEqual(partial["monthly"][0], 1)
+        self.assertEqual((partial["hourly"][23], partial["hourly"][0]), (1, 1))
+        self.assertEqual(partial["kpis"]["active_days"], 2)
+
+
+    def test_fr21_game_ranking(self):
+        from laishilu.dashboard_ui import DashboardWindow
+        env = make_env()
+        t = env.clock.t
+        for name, fg, total in (("仅后台", 0, 600), ("实际游玩", 10, 30)):
+            rid = env.st.create_game_run("g.exe", 3, name, "", "", t)
+            env.st.update_game_run(rid, t + total, total, fg)
+            if fg:
+                eid = env.st.create_event(name, "g.exe", 3, "", t, "game", name)
+                env.st.update_event(eid, t + fg, fg)
+        win = DashboardWindow(env, env.st, now_fn=env.clock.now)
+        win.refresh()
+        win._layout = {"games": ()}
+        captured = []
+        win._rank_rows = lambda dc, panel, rect, items, *a, **kw: captured.extend(
+            (g["name"], kw["value_key"](g), kw["open_key"](g)) for g in items)
+        win._draw_games(None)
+        self.assertEqual(captured, [("实际游玩", 10, 30), ("仅后台", 0, 600)])
+        self.assertEqual(win.data["kpis"]["game_sec"], 10)
+
+
+    def test_fr22_title_privacy(self):
+        """进程名缺失时仍记录，但窗口标题不能成为展示名。"""
+        from laishilu.dashboard_ui import build_dashboard_data
+        env = make_env()
+        secret = "机密文档 - 客户名单 - https://private.example"
+        resolved = env.cat.resolve("", "", secret, "DocumentWindow")
+        self.assertTrue(resolved.track)
+        self.assertNotEqual(resolved.app_name, secret)
+        self.assertEqual(resolved.app_name, "未识别应用")
+        eid = env.st.create_event(secret, "", 42, secret, env.clock.t)
+        env.st.update_event(eid, env.clock.t + 60, 60)
+        data = report.build_report_data(env.st.conn, env.clock.t - 1, env.clock.t + 120)
+        dash = build_dashboard_data(env.st.conn, env.clock.t - 1, env.clock.t + 120)
+        rendered = report.render_html(data, 2026, generated_ts=env.clock.t)
+        for obj in (data, dash):
+            self.assertNotIn(secret, json.dumps(obj, ensure_ascii=False))
+        self.assertNotIn(secret, rendered)
+        self.assertEqual(dash["recent"][0]["app_name"], "未识别应用")
+        eid = env.st.create_event("来时路笔记.txt", "", 43, "", env.clock.t + 60)
+        env.st.update_event(eid, env.clock.t + 80, 20)
+        mid = env.st.create_mark("来时路笔记.txt", "", 43, env.clock.t + 80, "idle")
+        env.st.update_mark(mid, env.clock.t + 90)
+        dash = build_dashboard_data(env.st.conn, env.clock.t, env.clock.t + 120)
+        self.assertEqual(dash["kpis"]["app_count"], 1)
+        self.assertEqual([(a["app_name"], a["active_sec"], a["open_sec"]) for a in dash["top_apps"]],
+                         [("未识别应用", 80, 90)])
+        self.assertEqual(sum(dash["hourly"]), 80)
+        self.assertNotIn("来时路笔记.txt", json.dumps(dash, ensure_ascii=False))
+
+
+    def test_fr23_periodic_sync(self):
+        """后台同步线程会重复检查，等待可由停止事件中断。"""
+        env = make_env()
+        app = LaishiluApp(env.cfg, backend=env.be)
+        calls = {"time": 0, "catalog": 0}
+        delays = []
+
+        class FakeStop:
+            rounds = 0
+
+            def is_set(self):
+                return False
+
+            def wait(self, delay):
+                delays.append(delay)
+                self.rounds += 1
+                return self.rounds >= 2
+
+        class FakeTime:
+            def maybe_sync(self):
+                calls["time"] += 1
+                return None
+
+            def now(self):
+                return env.clock.t
+
+        class FakeCatalog:
+            def sync(self, now=None):
+                calls["catalog"] += 1
+                return None
+
+        app._stop = FakeStop()
+        app.timesync = FakeTime()
+        app.catalog = FakeCatalog()
+        app.config.set("sync_check_interval_sec", 5)
+        try:
+            app._background_sync()
+            self.assertEqual(calls, {"time": 2, "catalog": 2})
+            self.assertEqual(delays, [5.0, 5.0])
+            # 校时期间收到停止请求时，不得再开始一次联网目录同步。
+            app._stop = threading.Event()
+            with patch.object(app.timesync, "maybe_sync", side_effect=app._stop.set):
+                app._background_sync()
+            self.assertEqual(calls["catalog"], 2)
+        finally:
+            app.storage.close()
+
+
+    def test_fr24_tray_retry(self):
+        """托盘图标失败时使用非阻塞定时器重试，退出时清理定时器。"""
+        from laishilu import tray
+        app = tray.TrayApp(None)
+        app.hwnd = 123
+        timer = tray.TRAY_ICON_RETRY_TIMER
+        with (patch.object(tray.shell32, "Shell_NotifyIconW", side_effect=[0, 0, 1, 0]) as notify,
+              patch.object(tray.user32, "SetTimer", return_value=1) as start,
+              patch.object(tray.user32, "KillTimer", return_value=1) as cancel,
+              patch.object(tray.user32, "PostQuitMessage") as quit_loop,
+              self.assertLogs("laishilu.tray", level="WARNING")):
+            app._add_icon()
+            self.assertFalse(app._icon_added)
+            app._on_message(app.hwnd, tray.WM_TIMER, timer, 0)
+            self.assertFalse(app._icon_added)
+            start.assert_called_once_with(app.hwnd, timer, tray.TRAY_ICON_RETRY_MS, None)
+            cancel.assert_not_called()
+            app._on_message(app.hwnd, tray.WM_TIMER, timer, 0)
+            self.assertTrue(app._icon_added)
+            cancel.assert_called_once_with(app.hwnd, timer)
+            self.assertEqual(app._icon_retry_timer, 0)
+
+            # Explorer 重启时旧图标失效。重新注册若失败，退出应撤销新定时器。
+            app._on_message(app.hwnd, app._taskbar_created, 0, 0)
+            self.assertFalse(app._icon_added)
+            self.assertEqual(start.call_count, 2)
+            app._on_message(app.hwnd, tray.WM_DESTROY, 0, 0)
+            quit_loop.assert_called_once_with(0)
+            self.assertEqual(cancel.call_count, 2)
+            self.assertEqual(app._icon_retry_timer, 0)
+            # KillTimer 不会清空已排队的 WM_TIMER。
+            app._on_message(app.hwnd, tray.WM_TIMER, timer, 0)
+            self.assertEqual([c.args[0] for c in notify.call_args_list], [tray.NIM_ADD] * 4)
+
 
 # ================================================================ 报告输出
 FR_META = {
@@ -2373,6 +2748,12 @@ FR_META = {
     "test_fr18_custom_entry_path_scope": ("FR-18", "自定义重命名按路径限定：通用进程名（launcher.exe / game.exe 等）"
                                                          "只对具体 exe 路径生效，不写全局进程名映射、不按进程名回填历史，"
                                                          "同名不同路径的程序互不误认；非通用进程名保持原全局识别行为"),
+    "test_fr19_archive_retry": ("FR-19", "年度归档失败后逐年重试，跨重启续传且不覆盖已完成的存档"),
+    "test_fr20_cross_day": ("FR-20", "跨日月年按交集计时，游戏不重复计启动，旧记录分段不丢秒"),
+    "test_fr21_game_ranking": ("FR-21", "游戏榜按前台时长排名，纯后台游戏显示使用 0 秒"),
+    "test_fr22_title_privacy": ("FR-22", "进程名缺失时以通用标签记录，窗口标题不进入主界面或年度报告"),
+    "test_fr23_periodic_sync": ("FR-23", "后台校时与识别库同步定期检查，停止时可中断等待"),
+    "test_fr24_tray_retry": ("FR-24", "托盘图标添加失败后非阻塞重试，成功或退出时清理定时器"),
 }
 
 
@@ -2380,9 +2761,10 @@ def run_acceptance() -> unittest.TestResult:
     suite = unittest.TestLoader().loadTestsFromTestCase(AcceptanceTests)
     runner = unittest.TextTestRunner(verbosity=2, stream=sys.stdout)
     result = runner.run(suite)
-    failed = {t.id().split(".")[-1] for t, _ in result.failures + result.errors}
-    skipped = {t.id().split(".")[-1] for t, _ in result.skipped}
-    lines = ["# 验收结果（FR-01 ~ FR-18）", "",
+    # subTest 的 id 会在方法名后附加说明，失败仍属于对应的 FR。
+    failed = {t.id().split(" ", 1)[0].rsplit(".", 1)[-1] for t, _ in result.failures + result.errors}
+    skipped = {t.id().split(" ", 1)[0].rsplit(".", 1)[-1] for t, _ in result.skipped}
+    lines = ["# 验收结果（FR-01 ~ FR-24）", "",
              f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
              f"- Python：{sys.version.split()[0]}",
              f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",

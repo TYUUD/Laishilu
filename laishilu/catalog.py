@@ -18,16 +18,24 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
 import time
 import urllib.request
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import db as _db
 from . import win32
+
+log = logging.getLogger("laishilu.catalog")
+
+# 当 Win32 前台信息暂时拿不到进程名时，窗口标题仍只作为“有可记录目标”的信号。
+# 标题可能包含文档名、聊天内容或网址，绝不能把它写成展示名。
+UNKNOWN_APP_NAME = "未识别应用"
 
 # ---------------------------------------------------------------- 内置软件名单
 # process_name(小写) -> (app_name, category)
@@ -310,9 +318,11 @@ def _extract_mapping(data) -> dict:
 
 class Catalog:
     def __init__(self, config=None, db_path: str | os.PathLike | None = None,
-                 entries: dict | None = None, scan_platforms: bool = True):
+                 entries: dict | None = None, scan_platforms: bool = True, storage=None):
         self.config = config
         self.db_path = Path(db_path) if db_path else None
+        # 可选的共享 Storage。在线回填时用它串行化写入并通知界面刷新。
+        self.storage = storage
         self.exclude = {p.lower() for p in (config.get("exclude_processes") if config else [])}
         self.allowed_sys = {p.lower() for p in (config.get("allowed_system_tools") if config else [])}
         self.sys_prefixes = [p.lower() for p in (
@@ -373,6 +383,8 @@ class Catalog:
         try:
             conn = _db.connect(self.db_path)
             for row in conn.execute("SELECT process_name, app_name, category, game_name, platform, source FROM catalog_entries"):
+                if row["source"] in ("remote", "lookup") and is_generic_process(row["process_name"]):
+                    continue
                 self.entries[row["process_name"]] = {
                     "app_name": row["app_name"], "category": row["category"] or "other",
                     "game_name": row["game_name"], "platform": row["platform"], "source": row["source"],
@@ -409,16 +421,22 @@ class Catalog:
             if conn is not None:
                 conn.close()
 
-    def _save_path_entries(self) -> None:
+    def _save_path_entries(self, proc: str, entries: dict) -> bool:
+        """路径规则和旧全局规则在同一事务中切换，提交成功后才更新内存。"""
         if not self.db_path or not self.db_path.exists():
-            return
+            return False
         conn = None
         try:
             conn = _db.connect(self.db_path)
-            _db.meta_set(conn, "user_path_rules", json.dumps(self.path_entries, ensure_ascii=False))
-            conn.commit()
+            with conn:
+                _db.meta_set(conn, "user_path_rules", json.dumps(entries, ensure_ascii=False))
+                conn.execute(
+                    "DELETE FROM catalog_entries WHERE lower(process_name) = ? AND source = 'user'",
+                    (proc,))
+            return True
         except Exception:  # noqa: BLE001
-            pass
+            log.exception("save path-scoped catalog rules failed")
+            return False
         finally:
             if conn is not None:
                 conn.close()
@@ -443,6 +461,21 @@ class Catalog:
                 proc = str(key).strip().lower()
                 if not proc:
                     continue
+                # 远程目录 / lookup 只提供辅助识别，不能覆盖用户明确保存的名称。
+                existing = self.entries.get(proc)
+                if source in ("remote", "lookup"):
+                    if is_generic_process(proc):
+                        # 通用进程名没有唯一路径，拒绝写入全局规则，避免重新引入
+                        # launcher.exe / game.exe 同名程序互相误认。
+                        continue
+                    if existing and existing.get("source") == "user":
+                        continue
+                    if conn is not None and (not existing or existing.get("source") != "user"):
+                        row = conn.execute(
+                            "SELECT source FROM catalog_entries WHERE lower(process_name) = ?",
+                            (proc,)).fetchone()
+                        if row and row[0] == "user":
+                            continue
                 norm = _normalize_entry(val)
                 if not norm:
                     continue
@@ -571,8 +604,12 @@ class Catalog:
         p = (process_name or "").lower()
         low = (exe_path or "").replace("/", chr(92)).lower()
         pe = self._path_entry(exe_path)
-        if pe and pe.get("game_name"):
-            return pe["game_name"], pe.get("platform")
+        if pe:
+            # 明确按路径标成软件时，规则必须阻断后面的游戏名单 / 安装目录启发式，
+            # 否则同一 exe 既可能被用户标成软件又被路径重新识别成游戏。
+            if pe.get("game_name"):
+                return pe["game_name"], pe.get("platform")
+            return None
         if p in LAUNCHER_PROCESSES:
             return None
         if p in self.games:
@@ -608,7 +645,9 @@ class Catalog:
         p = (process_name or "").lower()
         if not p:
             if window_title and window_title.strip():
-                return Resolved(app_name=window_title.strip()[:80], category="other", track=True)
+                # 只使用标题判断“值得记录”，展示名固定为通用标签，避免文档名、网址、
+                # 聊天内容等窗口标题进入主界面、报告或后续识别流程。
+                return Resolved(app_name=UNKNOWN_APP_NAME, category="other", track=True)
             return Resolved(app_name="", track=False)
         low_path = (exe_path or "").replace("/", chr(92)).lower()
 
@@ -680,22 +719,12 @@ class Catalog:
             key = _norm_exe(exe_path)
             if not key:
                 return 0
-            self.path_entries[key] = entry
-            self._save_path_entries()
-            self.entries.pop(proc, None)
-            if self.db_path and self.db_path.exists():
-                conn = None
-                try:
-                    conn = _db.connect(self.db_path)
-                    conn.execute(
-                        "DELETE FROM catalog_entries WHERE lower(process_name) = ? AND source = 'user'",
-                        (proc,))
-                    conn.commit()
-                except Exception:  # noqa: BLE001
-                    pass
-                finally:
-                    if conn is not None:
-                        conn.close()
+            entries = {**self.path_entries, key: entry}
+            if not self._save_path_entries(proc, entries):
+                return 0
+            self.path_entries = entries
+            if self.entries.get(proc, {}).get("source") == "user":
+                self.entries.pop(proc)
             return 1
         return self._merge_entries({proc: entry}, source="user", persist=True)
 
@@ -707,17 +736,28 @@ class Catalog:
             "ORDER BY process_name").fetchall()
         return [r[0] for r in rows]
 
-    def backfill_history(self, conn: sqlite3.Connection) -> int:
+    def backfill_history(self, conn: sqlite3.Connection, *, commit: bool = True,
+                         bump: bool = True) -> int:
         """用当前识别库回填历史上 app_name 仍是进程名兜底的记录，返回更新行数。"""
-        updated = 0
-        for proc in self.unknown_processes(conn):
-            r = self.resolve(proc, "", "", "", 0)
-            if r.track and r.app_name and r.app_name.lower() != proc.lower():
-                cur = conn.execute(
-                    "UPDATE usage_events SET app_name = ?, category = ?, game_name = ? "
-                    "WHERE lower(process_name) = ? AND lower(app_name) = lower(process_name)",
-                    (r.app_name, r.category, r.game_name, proc.lower()))
-                updated += cur.rowcount or 0
+        lock = getattr(self.storage, "_lock", None)
+        with (lock if lock is not None else nullcontext()):
+            updated = 0
+            for proc in self.unknown_processes(conn):
+                if is_generic_process(proc):
+                    continue
+                r = self.resolve(proc, "", "", "", 0)
+                if r.track and r.app_name and r.app_name.lower() != proc.lower():
+                    args = (r.app_name, r.category, r.game_name, proc.lower())
+                    for table in ("usage_events", "usage_marks"):
+                        cur = conn.execute(
+                            f"UPDATE {table} SET app_name = ?, category = ?, game_name = ? "
+                            "WHERE lower(process_name) = ? AND lower(app_name) = lower(process_name)",
+                            args)
+                        updated += cur.rowcount or 0
+            if commit:
+                conn.commit()
+            if bump and updated and hasattr(self.storage, "_bump"):
+                self.storage._bump()
         return updated
 
     def sync(self, now: int | None = None, force: bool = False) -> dict | None:
@@ -726,58 +766,90 @@ class Catalog:
             return None
         now = int(now if now is not None else time.time())
         interval = float(self.config.get("catalog_sync_interval_days", 30) if self.config else 30) * 86400.0
-        conn = _db.connect(self.db_path)
-        try:
-            last = _db.meta_get(conn, "last_catalog_sync_ts")
-            if not force and last is not None and (now - int(float(last))) < interval:
-                return None
-            summary = {"downloaded": 0, "uploaded": 0, "resolved": 0, "ok": True, "detail": ""}
-            errors: list[str] = []
-            url = (self.config.get("catalog_url") or "").strip() if self.config else ""
-            lookup = (self.config.get("lookup_url") or "").strip() if self.config else ""
+        lock = getattr(self.storage, "_lock", None)
 
-            # 1) 下载公开目录（不带任何本机数据）
-            if url:
+        def read_sync_state() -> tuple[object, list[str]]:
+            """Read the due marker and upload candidates without holding a network call."""
+            with (lock if lock is not None else nullcontext()):
+                if self.storage is not None and getattr(self.storage, "conn", None) is not None:
+                    conn = self.storage.conn
+                    return (_db.meta_get(conn, "last_catalog_sync_ts"), self.unknown_processes(conn))
+                conn = _db.connect(self.db_path)
                 try:
-                    mapping = _extract_mapping(http_get_json(url, timeout=self.timeout))
-                    summary["downloaded"] = self._merge_entries(mapping, source="remote", persist=True, conn=conn)
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"download:{type(exc).__name__}")
-                    summary["ok"] = False
+                    return (_db.meta_get(conn, "last_catalog_sync_ts"), self.unknown_processes(conn))
+                finally:
+                    conn.close()
 
-            # 2) 上传未知进程名（仅 process_name 列表）并取回识别结果
-            if lookup:
-                unknown = self.unknown_processes(conn)
-                if unknown:
-                    try:
-                        payload = {"client": "Laishilu/0.1", "processes": unknown}
-                        mapping = _extract_mapping(http_post_json(lookup, payload, timeout=self.timeout))
-                        summary["uploaded"] = len(unknown)
-                        if mapping:
-                            summary["resolved"] = self._merge_entries(
-                                mapping, source="lookup", persist=True, conn=conn)
-                    except Exception as exc:  # noqa: BLE001
-                        errors.append(f"lookup:{type(exc).__name__}")
-                        summary["ok"] = False
+        last, unknown = read_sync_state()
+        if not force and last is not None and (now - int(float(last))) < interval:
+            return None
 
-            # 3) 回填历史记录
-            summary["resolved"] += self.backfill_history(conn)
+        # 网络请求必须在共享存储锁外完成，避免阻塞采集和界面读写。
+        summary = {"downloaded": 0, "uploaded": 0, "resolved": 0, "ok": True, "detail": ""}
+        errors: list[str] = []
+        url = (self.config.get("catalog_url") or "").strip() if self.config else ""
+        lookup = (self.config.get("lookup_url") or "").strip() if self.config else ""
+        remote_mapping: dict = {}
+        lookup_mapping: dict = {}
 
-            src = "remote" if url else ("lookup" if lookup else "none")
-            detail = (f"downloaded={summary['downloaded']} uploaded={summary['uploaded']} "
-                      f"resolved={summary['resolved']}")
-            if errors:
-                detail += "; " + "; ".join(errors)
-            _db.meta_set(conn, "last_catalog_sync_ts", str(now))
-            conn.execute(
-                "INSERT INTO sync_log(ts, kind, source, ok, offset_sec, detail) VALUES(?,?,?,?,?,?)",
-                (now, "catalog", src, 1 if summary["ok"] else 0, None, detail[:500]))
-            conn.commit()
-            summary["detail"] = detail
+        if url:
             try:
-                self.refresh_platforms()
-            except Exception:  # noqa: BLE001
-                pass
-            return summary
-        finally:
-            conn.close()
+                remote_mapping = _extract_mapping(http_get_json(url, timeout=self.timeout))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"download:{type(exc).__name__}")
+                summary["ok"] = False
+        if lookup and unknown:
+            try:
+                payload = {"client": "Laishilu/0.1", "processes": unknown}
+                lookup_mapping = _extract_mapping(http_post_json(lookup, payload, timeout=self.timeout))
+                summary["uploaded"] = len(unknown)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"lookup:{type(exc).__name__}")
+                summary["ok"] = False
+
+        own_conn = False
+        with (lock if lock is not None else nullcontext()):
+            if self.storage is not None and getattr(self.storage, "conn", None) is not None:
+                conn = self.storage.conn
+            else:
+                conn = _db.connect(self.db_path)
+                own_conn = True
+            try:
+                # Another worker may have completed a sync while this one was online.
+                current_last = _db.meta_get(conn, "last_catalog_sync_ts")
+                if (not force and current_last is not None
+                        and (now - int(float(current_last))) < interval):
+                    return None
+
+                if remote_mapping:
+                    summary["downloaded"] = self._merge_entries(
+                        remote_mapping, source="remote", persist=True, conn=conn)
+                if lookup_mapping:
+                    summary["resolved"] = self._merge_entries(
+                        lookup_mapping, source="lookup", persist=True, conn=conn)
+
+                # 回填、提交和写版本通知均在同一共享锁内完成。
+                backfilled = self.backfill_history(conn, commit=False, bump=False)
+                summary["resolved"] += backfilled
+                src = "remote" if url else ("lookup" if lookup else "none")
+                detail = (f"downloaded={summary['downloaded']} uploaded={summary['uploaded']} "
+                          f"resolved={summary['resolved']}")
+                if errors:
+                    detail += "; " + "; ".join(errors)
+                _db.meta_set(conn, "last_catalog_sync_ts", str(now))
+                conn.execute(
+                    "INSERT INTO sync_log(ts, kind, source, ok, offset_sec, detail) VALUES(?,?,?,?,?,?)",
+                    (now, "catalog", src, 1 if summary["ok"] else 0, None, detail[:500]))
+                conn.commit()
+                if backfilled and hasattr(self.storage, "_bump"):
+                    self.storage._bump()
+                summary["detail"] = detail
+            finally:
+                if own_conn:
+                    conn.close()
+
+        try:
+            self.refresh_platforms()
+        except Exception:  # noqa: BLE001
+            pass
+        return summary

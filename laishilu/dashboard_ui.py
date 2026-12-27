@@ -130,33 +130,50 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
     data = _report.build_report_data(conn, start_ts, end_ts)
     limit = int(recent_limit)
     fetch = max(limit * 4, 200)
-    events = [
-        {"kind": "active", "id": int(r["id"]), "app_name": r["app_name"],
-         "category": r["category"] or "other", "process_name": r["process_name"] or "",
-         "game_name": r["game_name"], "start_ts": int(r["start_ts"]), "end_ts": r["end_ts"],
-         "duration_sec": int(r["duration_sec"] or 0)}
-        for r in conn.execute(
-            "SELECT id, app_name, category, process_name, game_name, start_ts, end_ts, duration_sec "
-            f"FROM usage_events WHERE start_ts >= ? AND start_ts < ? {_report.NOT_SELF_SQL} "
-            "ORDER BY start_ts DESC, id DESC LIMIT ?",
-            (int(start_ts), int(end_ts), fetch))
-    ]
-    marks = []
-    for r in conn.execute(
-            "SELECT id, app_name, category, process_name, game_name, start_ts, end_ts, kind FROM usage_marks "
-            f"WHERE start_ts < ? AND COALESCE(end_ts, start_ts) > ? AND NOT {_report.SELF_MATCH_SQL} "
-            "ORDER BY start_ts DESC, id DESC LIMIT ?",
-            (int(end_ts), int(start_ts), fetch)):
-        st = int(r["start_ts"])
-        et = int(r["end_ts"] if r["end_ts"] is not None else r["start_ts"])
-        et = min(max(et, st), int(end_ts))
-        if et <= st:
-            continue
-        marks.append({
-            "kind": "idle" if r["kind"] == "idle" else "background", "id": int(r["id"]),
-            "app_name": r["app_name"], "category": r["category"] or "other",
-            "process_name": r["process_name"] or "", "game_name": r["game_name"],
-            "start_ts": st, "end_ts": et, "duration_sec": et - st})
+
+    def _recent_rows(sql: str, params: tuple, make_item):
+        out = []
+        seen = set()
+        offset = 0
+        while len(out) < limit:
+            batch = conn.execute(sql + " LIMIT ? OFFSET ?", params + (fetch, offset)).fetchall()
+            if not batch:
+                break
+            for row in batch:
+                item = make_item(row)
+                key = (str(item.get("app_name") or "").lower(), item.get("kind"),
+                       item.get("exe_path") or "", int(item["start_ts"]), int(item["end_ts"]))
+                if key not in seen:
+                    seen.add(key)
+                    out.append(item)
+                    if len(out) >= limit:
+                        break
+            if len(batch) < fetch:
+                break
+            offset += len(batch)
+        return out
+
+    events = _recent_rows(
+        "SELECT id, app_name, category, process_name, game_name, start_ts, end_ts, duration_sec, exe_path "
+        f"FROM {_report.events_with_paths(conn)} WHERE NOT {_report.SELF_MATCH_SQL} "
+        "ORDER BY start_ts DESC, id DESC",
+        (int(start_ts), int(end_ts)),
+        lambda r: {"kind": "active", "id": int(r["id"]),
+                   "app_name": _report.safe_app_name(r["app_name"], r["process_name"]),
+                   "exe_path": r["exe_path"] or "",
+                   "category": r["category"] or "other", "process_name": r["process_name"] or "",
+                   "game_name": r["game_name"], "start_ts": int(r["start_ts"]),
+                   "end_ts": int(r["end_ts"]), "duration_sec": int(r["duration_sec"] or 0)})
+    marks = _recent_rows(
+        f"SELECT * FROM {_report.marks_with_paths(conn)} WHERE NOT {_report.SELF_MATCH_SQL} "
+        "ORDER BY start_ts DESC, id DESC",
+        (int(start_ts), int(end_ts)),
+        lambda r: {"kind": "idle" if r["kind"] == "idle" else "background", "id": int(r["id"]),
+                   "app_name": _report.safe_app_name(r["app_name"], r["process_name"]),
+                   "exe_path": r["exe_path"] or "", "process_name": r["process_name"] or "",
+                   "game_name": r["game_name"], "start_ts": int(r["start_ts"]),
+                   "end_ts": int(r["end_ts"]),
+                   "duration_sec": int(r["end_ts"]) - int(r["start_ts"])})
     recent: list[dict] = []
     seen: set[tuple] = set()
     ei = mi = 0
@@ -169,7 +186,7 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
         else:
             item = m
             mi += 1
-        key = (str(item.get("app_name") or "").lower(), item.get("kind"),
+        key = (str(item.get("app_name") or "").lower(), item.get("kind"), item["exe_path"],
                int(item["start_ts"]), int(item["end_ts"]))
         if key in seen:      # 完全重复（同软件、同类型、同起止时间）只保留一条
             continue
@@ -1336,9 +1353,12 @@ if IS_WINDOWS:
             else:
                 current = str(item.get("name") or "").strip()
                 selected = str(item.get("category") or "other")
-            if not proc:
-                proc = current
             if not proc or proc.lower() in ("来时路.exe", "laishilu.exe"):
+                return
+            exe_path = str(item.get("exe_path") or "")
+            if _catalog_mod.is_generic_process(proc) and not exe_path:
+                _sui._msg_info("这条记录无法确定唯一的程序路径。请打开目标程序后，在最近记录中右键重命名。",
+                               "来时路 · 重命名", self.hwnd)
                 return
             self._reload_custom_tags()
             self._refresh_cat_maps()
@@ -1364,17 +1384,19 @@ if IS_WINDOWS:
                     temp_map[str(nt.get("key") or "")] = str(saved["key"])
             if tag in temp_map:
                 tag = temp_map[tag]
-            self._apply_rename(proc, new_name, tag, old_name=current)
+            if not self._apply_rename(proc, new_name, tag, old_name=current, exe_path=exe_path):
+                _sui._msg_info("未能完整保存重命名，请检查记录和日志。", "来时路 · 重命名", self.hwnd)
 
         def _apply_rename(self, process_name: str, new_name: str, tag: str = "other",
-                          old_name: str | None = None) -> bool:
+                          old_name: str | None = None, exe_path: str = "") -> bool:
             """应用重命名：写入识别名单 + 回填历史记录 + 清采集缓存 + 刷新界面。
 
             tag 是标签 key：`game` 表示识别为游戏（进游戏排行榜），其余为软件分类（内置或自定义标签 key）。
             """
             proc = str(process_name or "").strip()
             title = str(new_name or "").strip()[:60]
-            if not proc or not title:
+            generic = _catalog_mod.is_generic_process(proc)
+            if not proc or not title or (generic and not exe_path):
                 return False
             tag = str(tag or "other").strip() or "other"
             if tag != "game" and tag not in self._cat_labels and tag not in CATEGORIES:
@@ -1384,29 +1406,27 @@ if IS_WINDOWS:
             # 同一软件可能有多个进程名（主程序 + 辅助进程，共用显示名）：
             # 历史记录按进程名 + 旧显示名一起迁移，识别名单也给这些进程都写好，后续采集才不会再漏回旧标签
             procs = {proc.lower()}
-            if old_name and self.storage is not None and hasattr(self.storage, "process_names_for_app"):
+            if not generic and old_name and self.storage is not None and hasattr(self.storage, "process_names_for_app"):
                 try:
                     procs.update(self.storage.process_names_for_app(old_name))
                 except Exception:  # noqa: BLE001
                     log.exception("list app processes failed")
             cat_obj = getattr(self.controller, "catalog", None)
-            app_paths = getattr(self, "_app_paths", None) or {}
             if cat_obj is not None and hasattr(cat_obj, "set_custom_entry"):
                 for pn in sorted(procs):
-                    # 通用进程名（launcher.exe 等）必须按 exe 路径限定，否则同名程序会互相误认
-                    exe = str(app_paths.get(pn.lower()) or "")
+                    if not generic and _catalog_mod.is_generic_process(pn):
+                        continue
+                    exe = exe_path if generic else ""
                     try:
-                        cat_obj.set_custom_entry(pn, title, is_game, category=cat, exe_path=exe)
+                        if not cat_obj.set_custom_entry(pn, title, is_game, category=cat, exe_path=exe):
+                            return False
                     except Exception:  # noqa: BLE001
                         log.exception("save custom catalog entry failed: %s", pn)
-            # 通用进程名只按路径生效，历史事件没有 exe 路径可区分，不做按进程名的全量回填
-            # （否则会把其他同名程序的历史记录一起改掉）；非通用名沿用原回填逻辑
-            generic = str(proc or "").strip().lower() in _catalog_mod.GENERIC_PROCESS_NAMES \
-                if _catalog_mod is not None else False
-            if not generic and self.storage is not None and hasattr(self.storage, "reclassify_process"):
+                        return False
+            if self.storage is not None and hasattr(self.storage, "reclassify_process"):
                 try:
                     self.storage.reclassify_process(proc, title, is_game, category=cat,
-                                                    old_name=old_name or title)
+                                                    old_name=old_name or title, exe_path=exe_path)
                 except Exception:  # noqa: BLE001
                     log.exception("reclassify process records failed")
                     return False
@@ -1844,6 +1864,8 @@ if IS_WINDOWS:
             """取条目对应的软件图标（GDI+ 位图）；拿不到返回 None（调用方退回文字徽标）。"""
             proc = str(it.get("process_name") or "").strip()
             exe = str(it.get("exe_path") or "").strip()
+            if _catalog_mod.is_generic_process(proc) and not (exe and os.path.isfile(exe)):
+                return None
             key = (exe or proc).lower()
             if not key:
                 return None
@@ -1992,6 +2014,7 @@ if IS_WINDOWS:
 
         def _draw_apps(self, dc) -> None:
             apps = [{"name": a["app_name"], "category": a["category"] or "other",
+                     "exe_path": a.get("exe_path") or "",
                      "process_name": a.get("process_name") or "",
                      "value": int(a["active_sec"] or 0),
                      "open_sec": int(a.get("open_sec", a["active_sec"]) or 0)}
@@ -2009,15 +2032,13 @@ if IS_WINDOWS:
             for g in (self.data.get("games") or []):
                 fg = int(g.get("foreground_sec") or 0)
                 run = int(g.get("running_sec") or 0)
-                val = fg if fg > 0 else run
-                if val <= 0:
+                if max(fg, run) <= 0:
                     continue
                 games.append({"name": g.get("game_name") or "", "platform": g.get("platform") or "",
                               "process_name": g.get("process_name") or "",
                               "exe_path": g.get("exe_path") or "",
-                              "value": val,
-                              "open_sec": max(int(g.get("running_sec") or 0), val)})
-            games.sort(key=lambda g: (-g["value"], g["name"]))
+                              "value": fg, "open_sec": max(run, fg)})
+            games.sort(key=lambda g: (-g["value"], -g["open_sec"], g["name"]))
             games = games[:TOP_APPS]
 
             def sub(g):
@@ -2118,7 +2139,7 @@ if IS_WINDOWS:
                 else:
                     sub = s0.strftime("%H:%M") if self.range_key == "today" else s0.strftime("%m-%d %H:%M")
                 cat = ev["category"] or "other"
-                bmp = self._icon_bitmap({"process_name": ev.get("process_name") or ""})
+                bmp = self._icon_bitmap(ev)
                 icon_y = ry + (RECENT_ROW_H - RECENT_ICON) / 2.0
                 if not (bmp and self._draw_icon(dc, bmp, icon_x, icon_y, RECENT_ICON)):
                     self._dot(dc, icon_x + (RECENT_ICON - 8) / 2.0, ry + (RECENT_ROW_H - 8) / 2.0,

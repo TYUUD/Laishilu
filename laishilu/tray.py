@@ -18,6 +18,7 @@ WM_TRAYICON = WM_APP + 1
 WM_COMMAND = 0x0111
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
+WM_TIMER = 0x0113
 WM_NULL = 0x0000
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
@@ -36,6 +37,8 @@ ID_EXIT = 4
 ID_SETTINGS = 5
 ID_SHOW_DASHBOARD = 6
 TRAY_CLASS_NAME = "LaishiluTrayWnd"
+TRAY_ICON_RETRY_TIMER = 0x4C53
+TRAY_ICON_RETRY_MS = 2000
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -90,6 +93,10 @@ if IS_WINDOWS:
     user32.SetForegroundWindow.restype = wt.BOOL
     user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
     user32.PostMessageW.restype = wt.BOOL
+    user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p]
+    user32.SetTimer.restype = ctypes.c_size_t
+    user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
+    user32.KillTimer.restype = wt.BOOL
     user32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
     user32.GetMessageW.restype = wt.BOOL
     user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
@@ -129,6 +136,7 @@ if IS_WINDOWS:
             self._nid: NOTIFYICONDATAW | None = None
             self._hicon = None
             self._icon_added = False
+            self._icon_retry_timer = 0
             self._taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
 
         # ---- 生命周期 ----
@@ -167,6 +175,8 @@ if IS_WINDOWS:
             self._remove_icon()
 
         def _add_icon(self) -> None:
+            if self._icon_added:
+                return
             nid = NOTIFYICONDATAW()
             nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
             nid.hWnd = self.hwnd
@@ -177,10 +187,28 @@ if IS_WINDOWS:
             nid.szTip = self.tooltip
             self._nid = nid
             self._icon_added = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)))
-            if not self._icon_added:
+            if self._icon_added:
+                self._cancel_icon_retry()
+            else:
                 log.warning("Shell_NotifyIcon NIM_ADD failed: %s", ctypes.get_last_error())
+                self._schedule_icon_retry()
+
+        def _schedule_icon_retry(self) -> None:
+            """图标添加失败时交给消息循环重试，绝不阻塞托盘线程。"""
+            if self.hwnd and not self._icon_retry_timer:
+                # 指定 HWND 时，WM_TIMER 和 KillTimer 使用传入的 nIDEvent。
+                if user32.SetTimer(self.hwnd, TRAY_ICON_RETRY_TIMER, TRAY_ICON_RETRY_MS, None):
+                    self._icon_retry_timer = TRAY_ICON_RETRY_TIMER
+                else:
+                    log.warning("SetTimer for tray retry failed: %s", ctypes.get_last_error())
+
+        def _cancel_icon_retry(self) -> None:
+            if self.hwnd and self._icon_retry_timer:
+                user32.KillTimer(self.hwnd, self._icon_retry_timer)
+            self._icon_retry_timer = 0
 
         def _remove_icon(self) -> None:
+            self._cancel_icon_retry()
             if self._icon_added and self._nid is not None:
                 shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
                 self._icon_added = False
@@ -199,13 +227,20 @@ if IS_WINDOWS:
                 if msg == WM_COMMAND:
                     self._on_command(int(wparam) & 0xFFFF)
                     return 0
+                if msg == WM_TIMER and int(wparam) == TRAY_ICON_RETRY_TIMER:
+                    if self._icon_retry_timer:
+                        self._add_icon()
+                    return 0
                 if msg == self._taskbar_created:  # explorer 重启后重新加图标
+                    # Explorer 重启后原来的 NIM_ADD 状态已经失效，重新提交一次。
+                    self._icon_added = False
                     self._add_icon()
                     return 0
                 if msg == WM_CLOSE:
                     user32.DestroyWindow(hwnd)
                     return 0
                 if msg == WM_DESTROY:
+                    self._remove_icon()
                     user32.PostQuitMessage(0)
                     return 0
             except Exception:  # noqa: BLE001
