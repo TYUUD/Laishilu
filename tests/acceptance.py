@@ -359,6 +359,8 @@ class AcceptanceTests(unittest.TestCase):
         # 最近记录里挂机区间单独成行（kind=idle，带区间时长），不算在使用会话里
         self.assertEqual([r["kind"] for r in got["recent"]], ["active", "idle", "active"])
         self.assertEqual(got["recent"][1]["duration_sec"], 365)
+        self.assertEqual(got["recent"][1]["category"], "work",
+                         "挂机 / 后台最近记录必须带分类，绘制时不能因缺字段白屏")
 
         # 后台运行：不在前台但仍在运行的软件 → background 区间，只算开启不算使用；
         # 只给「用户认得」的软件记：① 以前进过前台的软件（微信，历史里有记录）；
@@ -390,6 +392,8 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(got2["kpis"]["active_sec"], 30)
         self.assertEqual(got2["kpis"]["background_sec"], 60)
         self.assertIn("background", [r["kind"] for r in got2["recent"]])
+        self.assertTrue(all("category" in r for r in got2["recent"]),
+                        "后台最近记录必须提供 category 字段")
         # 微信只有后台开启、没有前台使用 → 不进「软件使用排行」；系统辅助进程不出现在任何地方
         self.assertEqual([a["app_name"] for a in got2["top_apps"]], ["Visual Studio Code"])
         shown = [r["app_name"] for r in got2["recent"]]
@@ -1137,6 +1141,10 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(rows_m and all(r[2] == "entertainment" for r in rows_m),
                         "只改标签时同一软件不同进程的历史记录都应迁移到新标签")
         self.assertEqual({r[1] for r in rows_m}, {"HYP.exe", "HYPHelper.exe"})
+        # 主界面真实绘制必须覆盖挂机 / 后台最近记录，避免缺少 category 时整帧白屏。
+        bg_id = env.st.create_mark("后台测试", "bg-test.exe", 9090, rstart + 12,
+                                   "background", category="other")
+        env.st.update_mark(bg_id, rstart + 42)
 
         # 3) 主界面窗口：真实创建、切时间段、点底部按钮、关闭
         class Ctl:
@@ -1206,7 +1214,11 @@ class AcceptanceTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(win.range_key, "year")
         self.assertEqual(win.data["kpis"]["sessions"], exp["kpis"]["sessions"])
-        self.assertEqual(len(win.data["recent"]), 6)
+        self.assertEqual(len(win.data["recent"]), 7)
+        for _ in range(80):
+            if win._frame_valid:
+                break
+            time.sleep(0.05)
 
         # 底部按钮：等一次绘制拿到命中区域；「打开年度报告」已移除，保留「刷新」「数据目录」「设置」
         for _ in range(80):
@@ -1220,6 +1232,7 @@ class AcceptanceTests(unittest.TestCase):
         crc = wt.RECT()
         u32.GetClientRect(hwnd, ctypes.byref(crc))
         self.assertEqual(win._bb_size, (crc.right - crc.left, crc.bottom - crc.top))
+        self.assertTrue(win._frame_valid, "含后台记录的首次整帧绘制应完成，不能留下白屏")
         bx, by, bw, bh = btn["dir"]
         bmx = int(round((bx + bw / 2) * sc))
         bmy = int(round((by + bh / 2) * sc))
@@ -1465,12 +1478,22 @@ class AcceptanceTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(win._layout.get("wide"), "缩小窗口后应切换为紧凑布局")
         self.assertTrue(u32.IsWindow(hwnd))
+        for _ in range(80):
+            if win._frame_valid:
+                break
+            time.sleep(0.05)
+        self.assertTrue(win._frame_valid, "缩小窗口后应重新生成完整离屏帧")
         u32.MoveWindow(hwnd, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, True)
         for _ in range(80):
             if win._layout.get("wide") is True:
                 break
             time.sleep(0.05)
         self.assertTrue(win._layout.get("wide"), "放大窗口后应恢复宽屏布局")
+        for _ in range(80):
+            if win._frame_valid:
+                break
+            time.sleep(0.05)
+        self.assertTrue(win._frame_valid, "恢复窗口尺寸后应重新生成完整离屏帧")
 
         # 暂停状态下重绘不报错
         ctl.is_paused = True

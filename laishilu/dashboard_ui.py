@@ -171,6 +171,7 @@ def build_dashboard_data(conn, start_ts: int, end_ts: int, recent_limit: int = R
         lambda r: {"kind": "idle" if r["kind"] == "idle" else "background", "id": int(r["id"]),
                    "app_name": _report.safe_app_name(r["app_name"], r["process_name"]),
                    "exe_path": r["exe_path"] or "", "process_name": r["process_name"] or "",
+                   "category": r["category"] or "other",
                    "game_name": r["game_name"], "start_ts": int(r["start_ts"]),
                    "end_ts": int(r["end_ts"]),
                    "duration_sec": int(r["end_ts"]) - int(r["start_ts"])})
@@ -1607,14 +1608,26 @@ if IS_WINDOWS:
                     if x1 > x0 and y1 > y0:
                         gdi32.BitBlt(hdc, x0, y0, x1 - x0, y1 - y0, self._bb_dc, x0, y0, SRCCOPY)
                 else:
-                    mem = self._backbuffer(hdc, w, h)
+                    mem = None
                     self._frame_valid = False
-                    if mem:
-                        self._draw(mem, lw, lh)
-                        gdi32.BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY)
-                    else:
-                        self._draw(hdc, lw, lh)
-                    self._frame_valid = bool(mem)
+                    try:
+                        mem = self._backbuffer(hdc, w, h)
+                        target = mem or hdc
+                        rendered = True
+                        try:
+                            self._draw(target, lw, lh)
+                        except Exception:  # noqa: BLE001
+                            rendered = False
+                            log.exception("dashboard render failed")
+                            self._draw_error_frame(target, lw, lh)
+                        if mem:
+                            gdi32.BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY)
+                        self._frame_valid = bool(mem and rendered)
+                    except Exception:  # noqa: BLE001
+                        # 即使离屏位图创建失败，也要尽量把可见客户区铺满，避免黑边残留。
+                        log.exception("dashboard paint fallback failed")
+                        self._draw_error_frame(hdc, lw, lh)
+                        self._frame_valid = False
                     self._frame_size = (w, h)
                     self._frame_k = scale
                     self._frame_view = self.view
@@ -1689,6 +1702,16 @@ if IS_WINDOWS:
         def _backdrop(self, dc, w: float, h: float) -> None:
             """窗口背景：浅灰纯色底（无渐变、无柔光）。"""
             self._fill(dc, 0, 0, w, h, 0, C_BG)
+
+        def _draw_error_frame(self, dc, w: float, h: float) -> None:
+            """绘制异常时的完整兜底帧，避免 WM_PAINT 异常留下白屏或未初始化黑块。"""
+            try:
+                self._backdrop(dc, w, h)
+                self._text(dc, 24, max(24.0, h / 2.0 - 14), max(40.0, w - 48), 28,
+                           "界面暂时无法显示，请点击刷新", 14, 500, C_BODY, "center", ellipsis=False)
+            except Exception:  # noqa: BLE001
+                # 这里不能再让异常冒泡回窗口过程，否则客户区会保留上一轮的黑色位图。
+                pass
 
         def _setting_card(self, dc, x: float, y: float, w: float, h: float) -> None:
             """设置页卡片：白底 + 细边框 + 轻投影。"""
@@ -2138,7 +2161,8 @@ if IS_WINDOWS:
                         sub = f"{s0:%m-%d %H:%M}–{s1:%m-%d %H:%M}"
                 else:
                     sub = s0.strftime("%H:%M") if self.range_key == "today" else s0.strftime("%m-%d %H:%M")
-                cat = ev["category"] or "other"
+                # 兼容旧缓存 / 第三方调用方传入的缺字段行，绘制不能因为单条记录中断。
+                cat = ev.get("category") or "other"
                 bmp = self._icon_bitmap(ev)
                 icon_y = ry + (RECENT_ROW_H - RECENT_ICON) / 2.0
                 if not (bmp and self._draw_icon(dc, bmp, icon_x, icon_y, RECENT_ICON)):
