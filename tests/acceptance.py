@@ -1,4 +1,4 @@
-"""T8 验收脚本：逐条跑 FR-01 ~ FR-24。
+"""T8 验收脚本：逐条跑 FR-01 ~ FR-25。
 
 运行：python tests/acceptance.py
 结果写入项目根目录 acceptance_report.md。
@@ -2743,6 +2743,21 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in notify.call_args_list], [tray.NIM_ADD] * 4)
 
 
+    def test_fr25_warm_paper_visual_style(self):
+        """视觉改版集中在主题常量，暖纸色底与品牌标记不改变数据交互。"""
+        from laishilu import dashboard_ui
+
+        self.assertEqual(dashboard_ui.UI_STYLE_NAME, "warm-paper")
+        self.assertEqual(dashboard_ui.C_BG, (248, 246, 241))
+        self.assertEqual(dashboard_ui.C_ACCENT, (211, 96, 55))
+        self.assertEqual(dashboard_ui.C_GRAD_BLUE_B, (35, 108, 108))
+        self.assertNotEqual(dashboard_ui.C_BG, (245, 246, 248))
+        self.assertGreaterEqual(dashboard_ui.C_CARD[0], dashboard_ui.C_BG[0])
+        self.assertLess(sum(dashboard_ui.C_ACCENT), sum(dashboard_ui.C_CARD))
+        src = (ROOT / "laishilu" / "dashboard_ui.py").read_text(encoding="utf-8")
+        self.assertIn('self._text(dc, x0, 10, 30, 30, "来"', src)
+
+
 # ================================================================ 报告输出
 FR_META = {
     "test_fr01_autostart": ("FR-01", "开机自启：HKCU Run，pythonw 无窗口，无需管理员"),
@@ -2777,6 +2792,7 @@ FR_META = {
     "test_fr22_title_privacy": ("FR-22", "进程名缺失时以通用标签记录，窗口标题不进入主界面或年度报告"),
     "test_fr23_periodic_sync": ("FR-23", "后台校时与识别库同步定期检查，停止时可中断等待"),
     "test_fr24_tray_retry": ("FR-24", "托盘图标添加失败后非阻塞重试，成功或退出时清理定时器"),
+    "test_fr25_warm_paper_visual_style": ("FR-25", "主界面视觉主题：暖纸色背景、深墨文字、珊瑚橙主强调、青绿色辅助色与矢量品牌标记"),
 }
 
 
@@ -2787,7 +2803,7 @@ def run_acceptance() -> unittest.TestResult:
     # subTest 的 id 会在方法名后附加说明，失败仍属于对应的 FR。
     failed = {t.id().split(" ", 1)[0].rsplit(".", 1)[-1] for t, _ in result.failures + result.errors}
     skipped = {t.id().split(" ", 1)[0].rsplit(".", 1)[-1] for t, _ in result.skipped}
-    lines = ["# 验收结果（FR-01 ~ FR-24）", "",
+    lines = ["# 验收结果（FR-01 ~ FR-25）", "",
              f"- 运行时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
              f"- Python：{sys.version.split()[0]}",
              f"- 结果：{sum(1 for n in FR_META if n not in failed and n not in skipped)}/{len(FR_META)} 通过",

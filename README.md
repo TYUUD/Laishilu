@@ -7,7 +7,7 @@
 <p align="center">记录你走过的每一步 —— Windows 电脑使用习惯记录与年度总结</p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/source-v0.4.7-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/source-v0.4.8-d36037">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -18,9 +18,9 @@
 
 > **关于本项目 / About this project**
 >
-> **中文**：本页介绍「来时路」v0.4.7 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
+> **中文**：本页介绍「来时路」v0.4.8 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人完全不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成——只是一时心血来潮做出来玩，顺便开源给有需要的人。看到问题或想加功能，欢迎提 Issue / PR，回复可能比较慢，请多包涵。
 >
-> **English**: This page describes the v0.4.7 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **English**: This page describes the v0.4.8 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. The author does not write code at all — every line was produced with AI assistance (WorkBuddy) — and built it on a whim out of curiosity, sharing it in case it is useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 
 > 自带软件内主界面，打开就能看到已经记录的数据；开机自启、托盘常驻、零管理员权限；所有数据只存在本机一个 SQLite 文件里，年底自动生成静态 HTML 年度报告并自动归档，全程不需要手动保存。设置里可以查看数据位置、更改存档位置、一键重置并开一份新存档。
 
@@ -56,10 +56,10 @@
   <img src="assets/dashboard.png" alt="软件内主界面" width="760">
 </p>
 
-主界面内容（浅灰底 + 白色圆角卡片：细边框、极淡的柔和投影（与背景预混的不透明色，向外逐层变淡，局部刷新也不会变深）、深色粗标题、蓝色主强调 + 琥珀橙高亮）：
+主界面内容（暖纸色底 + 米白圆角卡片：细边框、极淡的暖色投影（与背景预混的不透明色，向外逐层变淡，局部刷新也不会变深）、深墨色粗标题、珊瑚橙主强调 + 青绿色辅助色；顶栏带矢量品牌标记）：
 
 - 顶部：深色品牌 + 灰色副标题 + 状态胶囊（绿色「正在记录」/ 琥珀色「已暂停」）+ 分段控件时间范围切换「今日 / 本周 / 本月 / 今年」（选中项白底药丸、深色加粗）；
-- 4 个指标卡：活跃时长（蓝色数字）、使用过的软件、游戏时长、空闲未计入；
+- 4 个指标卡：活跃时长（珊瑚橙数字）、使用过的软件、游戏时长、空闲未计入；
 - **软件使用排行**（Top 15，不含游戏；每行一张独立的白色小卡片：白底 + 细描边 + 圆角 + 行间留白，左侧 28px 软件真实图标（直接读 exe 内嵌图标、按原图形状显示，取不到用名称首字徽标），中间两行文字——上方名称、下方分类标签，右侧时长；不画进度条）与**游戏排行榜**（Top 15，按前台游玩时长，同样的卡片行样式，下方显示平台标签）；两个排行榜放不下时右侧出现细滚动条，可用鼠标滚轮或拖动滑块上下查看；
 - 时间花在哪（分类占比堆叠条 + 图例）；
 - 最近记录（所选区间内最新 50 条，完全重复的记录只保留一条；会话每行一张小卡片——24px 软件图标 + 两行文字（名称 + 开始时间）+ 右侧时长，当前正在进行的会话标绿色「进行中」胶囊；挂机 / 后台区间作为单独的行出现，时间写区间、右侧是「挂机」或「后台」标签，不计入使用时长；同样支持滚轮与拖动滚动条）、活跃时段分布（0–23 时柱状图，当前小时橙色高亮，右上角琥珀色「峰值」胶囊）；
@@ -123,7 +123,7 @@ python -m laishilu.install
 python -m laishilu.install --status
 python -m laishilu.install --uninstall
 
-:: 跑验收（FR-01 ~ FR-24）
+:: 跑验收（FR-01 ~ FR-25）
 python tests/acceptance.py
 ```
 
@@ -229,7 +229,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 
 ## 验收
 
-`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-24，全部通过。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与主界面（含设置页）用例会真实创建窗口后立即关闭。
+`python tests/acceptance.py` 逐条运行 FR-01 ~ FR-25，全部通过。测试使用可注入的假时钟 / 假 Win32 后端 / 临时数据目录，不会改动真实系统设置；托盘与主界面（含设置页）用例会真实创建窗口后立即关闭。
 
 | 编号 | 验收项 | 编号 | 验收项 |
 |---|---|---|---|
@@ -249,6 +249,7 @@ logs/             laishilu.log 滚动日志（5 × 1MB）
 | FR-22 | 进程名缺失时使用通用展示名，窗口标题不进入主界面或年度报告 | | |
 | FR-23 | 后台校时与识别库同步定期检查，停止时可中断等待 | | |
 | FR-24 | 托盘图标添加失败后非阻塞重试，成功或退出时清理定时器 | | |
+| FR-25 | 主界面暖纸色视觉主题、矢量品牌标记与配色回归 | | |
 
 ## 目录结构
 
@@ -273,7 +274,7 @@ laishilu/
   report.py                 SQL 聚合 + 单文件 HTML（内嵌 CSS/SVG，无外链）
   tray.py                   托盘图标与右键菜单（ctypes Win32）
   dashboard_ui.py           软件内主界面 + 设置页：GDI+ 矢量抗锯齿绘制、GDI ClearType 文本、可缩放自适应布局、卡片悬停 / 右键重命名 / 列表滚动（ctypes Win32）
-  rename_ui.py              右键重命名弹窗：卡片风格自绘（圆角卡片、药丸标签单选、＋ 新建标签、蓝色主按钮，模态）
+  rename_ui.py              右键重命名弹窗：卡片风格自绘（圆角卡片、药丸标签单选、＋ 新建标签、珊瑚橙主按钮，模态）
   taxonomy.py               分类标签体系：内置分类颜色、自定义标签（新建 / 保存 / 读取 / 合并显示名与颜色）
   gdiplus.py                GDI+ 平面 API 最小封装：抗锯齿圆角矩形 / 圆 / 折线（系统自带 gdiplus.dll）
   fonts.py                  私有加载内置思源黑体（Laishilu Sans，SIL OFL 1.1），失败回退系统字体
@@ -282,7 +283,7 @@ laishilu/
   app.py                    服务组装 + 命令行入口
   install.py                开机自启注册/注销（HKCU Run）
   seed.py                   示例假数据 + 整年演示数据生成器
-tests/acceptance.py         FR-01 ~ FR-24 验收脚本
+tests/acceptance.py         FR-01 ~ FR-25 验收脚本
 demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 ```
 
@@ -290,10 +291,10 @@ demo/年度总结_2026_演示.html  用演示数据生成的报告样例
 
 ```bat
 python -m pip install pyinstaller pillow   :: 仅打包时需要
-python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.7-win64.zip
+python build.py                            :: 生成 dist\来时路.exe 和 release\Laishilu-v0.4.8-win64.zip
 ```
 
-`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.7），并生成 `release/SHA256SUMS.txt`。
+`build.py` 会把 `laishilu/schema.sql` 打进单文件 exe，写入版本资源（产品名「来时路」、版本 0.4.8），并生成 `release/SHA256SUMS.txt`。
 
 ## 推到 GitHub
 

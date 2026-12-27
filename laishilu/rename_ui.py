@@ -1,7 +1,7 @@
 """rename_ui：右键重命名弹窗（与「来时路」主界面统一的卡片风格）。
 
 prompt_rename(parent, initial, tags, selected) -> {"name", "tag", "new_tags"} | None
-  - 整窗是一张白色圆角卡片（浅灰输入框 + 蓝色主按钮 + 标签药丸），与主界面视觉一致
+  - 整窗是一张米白色圆角卡片（暖纸色输入框 + 珊瑚橙主按钮 + 标签药丸），与主界面视觉一致
   - 名称输入框 + 标签单选（内置标签 + 用户之前新建的标签）+「＋ 新建标签」
   - 新建的标签随返回值一起交回调用方保存；取消返回 None
   - 回车 = 确定（在新建标签输入框里回车 = 添加标签），Esc = 取消；名称不能为空
@@ -159,25 +159,25 @@ if IS_WINDOWS:
     SRCCOPY = 0x00CC0020
 
     # ---- 与主界面一致的配色（逻辑像素，实际按 DPI 缩放）----
-    C_BG = (245, 246, 248)
-    C_CARD = (255, 255, 255)
-    C_BORDER = (230, 234, 240)
-    C_TEXT = (15, 23, 42)
-    C_BODY = (30, 41, 59)
-    C_SUB = (100, 116, 139)
-    C_FAINT = (148, 163, 184)
-    C_FIELD = (245, 246, 248)
-    C_CHIP_BG = (245, 246, 248)
-    C_CHIP_BORDER = (230, 234, 240)
-    C_CHIP_HOVER = (236, 240, 246)
-    C_ACCENT = (37, 99, 235)
-    C_ACCENT_DARK = (29, 78, 216)
-    C_ACCENT_SOFT = (238, 243, 255)
-    C_ACCENT_BORDER = (191, 209, 255)
+    C_BG = (248, 246, 241)
+    C_CARD = (255, 253, 248)
+    C_BORDER = (231, 225, 214)
+    C_TEXT = (38, 43, 47)
+    C_BODY = (61, 67, 70)
+    C_SUB = (106, 111, 111)
+    C_FAINT = (154, 155, 149)
+    C_FIELD = (248, 246, 241)
+    C_CHIP_BG = (237, 232, 223)
+    C_CHIP_BORDER = (218, 209, 198)
+    C_CHIP_HOVER = (250, 246, 239)
+    C_ACCENT = (211, 96, 55)
+    C_ACCENT_DARK = (170, 68, 34)
+    C_ACCENT_SOFT = (252, 239, 232)
+    C_ACCENT_BORDER = (242, 190, 171)
     C_DANGER = (220, 38, 38)
     C_BTN_BG = (255, 255, 255)
-    C_BTN_BORDER = (214, 219, 228)
-    C_BTN_HOVER = (246, 248, 252)
+    C_BTN_BORDER = (218, 209, 198)
+    C_BTN_HOVER = (250, 246, 239)
     C_WHITE = (255, 255, 255)
 
     LOGICAL_W = 460

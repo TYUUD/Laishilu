@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/source-v0.4.7-2c5364">
+  <img alt="version" src="https://img.shields.io/badge/source-v0.4.8-d36037">
   <img alt="python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="deps" src="https://img.shields.io/badge/runtime%20deps-none-success">
@@ -20,9 +20,9 @@
 
 > **About this project / 关于本项目**
 >
-> **EN** — This page describes the v0.4.7 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
+> **EN** — This page describes the v0.4.8 source code, and the matching Windows executable is available from GitHub Releases. The first public release, v0.1.0, remains archived. I don't write code at all — every line was produced with AI assistance (WorkBuddy). I built it on a whim out of curiosity, and I'm sharing it in case it's useful to someone else. Issues, suggestions and pull requests are very welcome; please be patient if replies are slow.
 >
-> **中文** — 本页介绍「来时路」v0.4.7 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
+> **中文** — 本页介绍「来时路」v0.4.8 源码，对应的 Windows 可执行版本已在 GitHub Releases 发布。首个公开版本 v0.1.0 已冻结存档。作者本人不会写代码，一行代码都没有亲手写过，全部由 AI（WorkBuddy）生成，只是一时心血来潮做出来玩，顺便开源给有需要的人。欢迎提 Issue、建议或 PR，回复可能比较慢，请多包涵。
 
 ## Features / 功能
 
@@ -57,6 +57,8 @@ Dashboard (real local `usage.db` plus a few demo games for the games ranking) / 
 <p align="center">
   <img src="assets/dashboard.png" alt="Dashboard" width="760">
 </p>
+
+The current dashboard theme uses a warm-paper background, warm-white cards, ink-colored text, coral-orange primary emphasis and teal support accents. The top bar includes a small vector brand mark, and the same palette is used by the settings page and rename dialog.
 
 First-launch autostart prompt ("否" highlighted by default) / 首次启动询问弹窗：
 
@@ -103,7 +105,7 @@ python run.py --tick-once         :: collect + schedule once, then exit
 python -m laishilu.install        :: register autostart
 python -m laishilu.install --status
 python -m laishilu.install --uninstall
-python tests/acceptance.py        :: run acceptance tests (FR-01 ~ FR-24)
+python tests/acceptance.py        :: run acceptance tests (FR-01 ~ FR-25)
 ```
 
 ## Data directory / 数据目录
@@ -202,7 +204,7 @@ Every 30 days (`catalog_sync_interval_days`), a background thread checks whether
 
 ## Acceptance tests / 验收
 
-`python tests/acceptance.py` runs FR-01 ~ FR-24, all passing. Tests use injectable fake clocks, fake Win32 backends and temporary data directories, so they do not modify real system settings; tray and dashboard tests create real windows and close them immediately.
+`python tests/acceptance.py` runs FR-01 ~ FR-25, all passing. Tests use injectable fake clocks, fake Win32 backends and temporary data directories, so they do not modify real system settings; tray and dashboard tests create real windows and close them immediately.
 
 | ID | Item | ID | Item |
 |---|---|---|---|
@@ -222,6 +224,7 @@ Every 30 days (`catalog_sync_interval_days`), a background thread checks whether
 | FR-22 | Missing process names use a generic display label, so window titles stay out of the dashboard and annual reports | | |
 | FR-23 | Time and catalog sync checks repeat in the background and stop promptly on shutdown | | |
 | FR-24 | Failed tray icon registration retries without blocking and cancels its timer on success or exit | | |
+| FR-25 | Warm-paper dashboard theme, vector brand mark and palette regression | | |
 
 ## Project structure / 目录结构
 
@@ -244,7 +247,7 @@ laishilu/
   report.py                 SQL aggregation + single-file HTML report
   tray.py                   tray icon and context menu (Win32 via ctypes)
   dashboard_ui.py           dashboard + settings UI: GDI+ vector drawing, ClearType, DPI aware, hover / right-click rename / list scrolling
-  rename_ui.py              right-click rename dialog: custom-drawn card style (rounded card, pill tag picker, + new tag, blue primary button, modal)
+  rename_ui.py              right-click rename dialog: custom-drawn card style (rounded card, pill tag picker, + new tag, coral primary button, modal)
   taxonomy.py               category tags: built-in colours, custom tags (create / persist / load / merged labels and colours)
   gdiplus.py                minimal GDI+ flat API wrapper (uses system gdiplus.dll)
   fonts.py                  private font loading (Laishilu Sans, SIL OFL 1.1)
@@ -253,7 +256,7 @@ laishilu/
   app.py                    service wiring and CLI entry
   install.py                autostart registration (HKCU Run)
   seed.py                   demo data generators
-tests/acceptance.py         FR-01 ~ FR-24 acceptance tests
+tests/acceptance.py         FR-01 ~ FR-25 acceptance tests
 demo/                       sample annual report generated from demo data
 ```
 
@@ -261,10 +264,10 @@ demo/                       sample annual report generated from demo data
 
 ```bat
 python -m pip install pyinstaller pillow
-python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.4.7-win64.zip
+python build.py     :: produces dist\来时路.exe and release\Laishilu-v0.4.8-win64.zip
 ```
 
-`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.4.7), and writes `release/SHA256SUMS.txt`.
+`build.py` bundles `laishilu/schema.sql` and the fonts into the onefile exe, embeds version resources (product name "来时路", version 0.4.8), and writes `release/SHA256SUMS.txt`.
 
 ## License / 许可
 

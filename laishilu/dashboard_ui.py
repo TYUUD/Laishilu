@@ -203,46 +203,48 @@ def _rgb(hexstr: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
-# ---- 背景：浅灰纯色底（不使用渐变背景）----
-C_BG = (245, 246, 248)
+# ---- 视觉主题：暖纸色底 + 深墨文字 + 珊瑚橙主强调 + 青绿色辅助色 ----
+# 颜色集中在这里，绘制入口、交互和数据口径都不依赖具体主题。
+UI_STYLE_NAME = "warm-paper"
+C_BG = (248, 246, 241)
 # ---- 卡片与文字 ----
-C_CARD = (255, 255, 255)
-C_BORDER = (230, 234, 240)
-C_TEXT = (15, 23, 42)
-C_BODY = (30, 41, 59)
-C_SUB = (100, 116, 139)
-C_FAINT = (148, 163, 184)
-C_TRACK = (236, 239, 244)
-C_ACCENT = (37, 99, 235)
-C_ACCENT_DARK = (29, 78, 216)
-C_ACCENT_SOFT = (238, 243, 255)
-C_GRAD_BLUE_A = (96, 150, 255)
-C_GRAD_BLUE_B = (37, 99, 235)
-C_GRAD_AMBER_A = (251, 191, 100)
-C_GRAD_AMBER_B = (234, 138, 12)
-C_GREEN = (16, 185, 129)
-C_GREEN_DARK = (5, 150, 105)
-C_GREEN_SOFT = (230, 248, 241)
-C_GREEN_BORDER = (187, 233, 214)
-C_AMBER = (180, 83, 9)
-C_AMBER_STRONG = (245, 158, 11)
-C_AMBER_SOFT = (255, 247, 232)
-C_AMBER_BORDER = (253, 230, 138)
+C_CARD = (255, 253, 248)
+C_BORDER = (231, 225, 214)
+C_TEXT = (38, 43, 47)
+C_BODY = (61, 67, 70)
+C_SUB = (106, 111, 111)
+C_FAINT = (154, 155, 149)
+C_TRACK = (235, 230, 220)
+C_ACCENT = (211, 96, 55)
+C_ACCENT_DARK = (170, 68, 34)
+C_ACCENT_SOFT = (252, 239, 232)
+C_GRAD_BLUE_A = (83, 157, 153)
+C_GRAD_BLUE_B = (35, 108, 108)
+C_GRAD_AMBER_A = (248, 183, 95)
+C_GRAD_AMBER_B = (206, 105, 48)
+C_GREEN = (45, 145, 107)
+C_GREEN_DARK = (29, 112, 80)
+C_GREEN_SOFT = (231, 247, 239)
+C_GREEN_BORDER = (184, 229, 207)
+C_AMBER = (166, 91, 28)
+C_AMBER_STRONG = (217, 133, 48)
+C_AMBER_SOFT = (255, 244, 225)
+C_AMBER_BORDER = (245, 216, 164)
 C_DANGER = (220, 38, 38)
 C_DANGER_SOFT = (254, 242, 242)
 C_DANGER_HOVER = (254, 226, 226)
 C_DANGER_BORDER = (252, 202, 202)
-C_HOVER_ROW = (246, 248, 252)
+C_HOVER_ROW = (250, 246, 239)
 # ---- 清单行（排行榜 / 最近记录）：每一行是一张独立的白色小卡片（细描边 + 圆角 + 行间留白），
 #      卡片内上方名称、下方分类/平台或时间，右侧时长；没有悬停动效 ----
-C_ROW_BG = (255, 255, 255)           # 行卡片底色
-C_ROW_BORDER = (229, 233, 240)       # 行卡片细描边
-C_ROW_HOVER = (242, 245, 249)        # 鼠标悬停时的行卡片底色（稍微变灰，静态无动效）
-C_SEG_BG = (234, 237, 243)
+C_ROW_BG = (255, 253, 248)           # 行卡片底色
+C_ROW_BORDER = (233, 227, 217)       # 行卡片细描边
+C_ROW_HOVER = (248, 243, 235)        # 鼠标悬停时的行卡片底色（稍微变暖，静态无动效）
+C_SEG_BG = (237, 232, 223)
 # 柔和投影：多层极低对比圆角矩形由外向内叠加，近似高斯模糊。
 # 每层直接用「与背景 C_BG 预混好的不透明颜色」绘制——卡片都画在纯色 C_BG 上，
 # 这样局部重绘面板时阴影像素被同色覆盖，不会因为半透明反复叠加而越变越深（变成深色边框）。
-SHADOW_RGB = (15, 23, 42)
+SHADOW_RGB = (67, 53, 43)
 
 
 def _shadow_mix(strength: float) -> tuple[int, int, int]:
@@ -255,7 +257,7 @@ SOFT_SHADOW_LAYERS = tuple((spread, _shadow_mix(s)) for spread, s in (
 ))
 SOFT_SHADOW_DY = 2.0
 SCROLL_STEP_ROWS = 1
-C_SEG_BORDER = (214, 219, 228)
+C_SEG_BORDER = (218, 209, 198)
 CAT_RGB = {k: _rgb(v) for k, v in _report.CAT_COLORS.items()}
 
 # 逻辑尺寸（96 dpi 下的像素；实际按窗口 DPI 缩放）
@@ -1700,7 +1702,7 @@ if IS_WINDOWS:
             self._fill(dc, x, y, w, h, r, c1)
 
         def _backdrop(self, dc, w: float, h: float) -> None:
-            """窗口背景：浅灰纯色底（无渐变、无柔光）。"""
+            """窗口背景：暖纸色纯色底（无渐变，便于局部重绘保持一致）。"""
             self._fill(dc, 0, 0, w, h, 0, C_BG)
 
         def _draw_error_frame(self, dc, w: float, h: float) -> None:
@@ -1834,9 +1836,13 @@ if IS_WINDOWS:
         def _draw_header(self, dc, w: float) -> None:
             x0 = self._layout.get("x0", MARGIN)
             content_w = self._layout.get("content_w", w - 2 * MARGIN)
-            self._text(dc, x0, 8, 160, 36, "来时路", 24, 700, C_TEXT, ellipsis=False)
+            # 小型品牌标记让顶栏从纯文字变成稳定的视觉锚点，仍然使用矢量绘制。
+            self._grad(dc, x0, 10, 30, 30, 9, C_GRAD_BLUE_A, C_GRAD_BLUE_B, "d")
+            self._text(dc, x0, 10, 30, 30, "来", 16, 700, (255, 253, 248), "center", ellipsis=False)
+            brand_x = x0 + 42
+            self._text(dc, brand_x, 8, 160, 36, "来时路", 24, 700, C_TEXT, ellipsis=False)
             tw = self._tw(dc, "来时路", 24, 700)
-            self._text(dc, x0 + tw + 12, 13, 280, 28, "记录你走过的每一步", 12, 400,
+            self._text(dc, brand_x + tw + 12, 13, 280, 28, "记录你走过的每一步", 12, 400,
                        C_FAINT, ellipsis=False)
 
             status_x = x0 + content_w - STATUS_W
@@ -2279,10 +2285,13 @@ if IS_WINDOWS:
             self._layout = {}
             rects: list = []
 
-            # 顶栏：品牌 + 副标题 + 右上角「← 返回主页面」
-            self._text(dc, x0, 8, 160, 36, "来时路", 24, 700, C_TEXT, ellipsis=False)
+            # 顶栏：与主页面保持相同的品牌标记 + 副标题 + 返回按钮
+            self._grad(dc, x0, 10, 30, 30, 9, C_GRAD_BLUE_A, C_GRAD_BLUE_B, "d")
+            self._text(dc, x0, 10, 30, 30, "来", 16, 700, (255, 253, 248), "center", ellipsis=False)
+            brand_x = x0 + 42
+            self._text(dc, brand_x, 8, 160, 36, "来时路", 24, 700, C_TEXT, ellipsis=False)
             tw = self._tw(dc, "来时路", 24, 700)
-            self._text(dc, x0 + tw + 12, 13, 200, 28, "设置", 12, 400, C_FAINT, ellipsis=False)
+            self._text(dc, brand_x + tw + 12, 13, 200, 28, "设置", 12, 400, C_FAINT, ellipsis=False)
             back_label = "← 返回主页面"
             back_w = self._tw(dc, back_label, 12, 600) + 34
             rects.append(self._button(dc, x0 + content_w - back_w, 12, back_w, 32, back_label,
